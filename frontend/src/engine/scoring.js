@@ -71,7 +71,7 @@ export const scoreLines = (lines, prefs = { under: -15, over: 15 }) => {
       deviation_pct: null,
       sentence_az: "Hələ təsdiqlənmiş sətir yoxdur. Uyğunluqları təsdiq edin.",
       sentence_en: "No confirmed lines yet. Confirm the matches to get a score.",
-      parts: { wage: 0, machine: 0, material: 0, overhead: 0, profit: 0 },
+      parts: { wage: 0, machine: 0, material: 0, overhead: 0, profit: 0, other: 0 },
       empty: true,
     };
   }
@@ -84,6 +84,7 @@ export const scoreLines = (lines, prefs = { under: -15, over: 15 }) => {
     material: sum((line) => line.parts?.material),
     overhead: sum((line) => line.parts?.overhead),
     profit: sum((line) => line.parts?.profit),
+    other: sum((line) => line.parts?.other),
   };
   const deviation = reference === 0 ? null : percent(((contractor - reference) / reference) * 100);
   const severeCut = Number(prefs.severe ?? -30);

@@ -173,25 +173,32 @@ const present = (row) => {
     : row.part === "material"
       ? { wage: 0, machine: 0, overhead: 0, profit: 0, material: full.material, total: full.material }
       : full;
-  const rate = unit.total;
+  const manual = row.manual_rate != null && row.manual_rate !== "" ? Number(row.manual_rate) : null;
+  const ref = manual != null
+    ? { wage: 0, machine: 0, material: 0, overhead: 0, profit: 0, other: manual, total: money(manual) }
+    : { ...unit, other: 0 };
+  const rate = ref.total;
   const qty = Number(row.qty);
   const scale = (value) => money(value * qty);
   const referenceAmount = scale(rate);
   const computedAmount = row.contractor_rate == null ? null : money(Number(row.contractor_rate) * qty);
-  const unitClash = Boolean(row.unit && norm?.unit && !sameUnit(row.unit, norm.unit));
+  const unitClash = manual == null && Boolean(row.unit && norm?.unit && !sameUnit(row.unit, norm.unit));
   let { flag, deviation } = flagRow(row, referenceAmount, computedAmount ?? referenceAmount, prefs);
   if (unitClash && row.match !== "confirmed") {
     flag = "unit";
     deviation = null;
   }
   const parts = {
-    wage: scale(unit.wage),
-    machine: scale(unit.machine),
-    material: scale(unit.material),
-    overhead: scale(unit.overhead),
-    profit: scale(unit.profit),
+    wage: scale(ref.wage),
+    machine: scale(ref.machine),
+    material: scale(ref.material),
+    overhead: scale(ref.overhead),
+    profit: scale(ref.profit),
+    other: scale(ref.other),
   };
-  parts.overhead = money(parts.overhead + referenceAmount - (parts.wage + parts.machine + parts.material + parts.overhead + parts.profit));
+  const rounding = referenceAmount - (parts.wage + parts.machine + parts.material + parts.overhead + parts.profit + parts.other);
+  if (manual != null) parts.other = money(parts.other + rounding);
+  else parts.overhead = money(parts.overhead + rounding);
   return {
     id: row.id,
     code: row.suggested_code,
@@ -214,6 +221,7 @@ const present = (row) => {
       material: parts.material.toFixed(2),
       overhead: parts.overhead.toFixed(2),
       profit: parts.profit.toFixed(2),
+      other: parts.other.toFixed(2),
     },
     deviation_pct: deviation == null ? null : String(deviation),
     flag,
@@ -223,6 +231,11 @@ const present = (row) => {
     unit_clash: unitClash,
     part: row.part || "",
     unit_note: row.unit_note || "",
+    manual_rate: manual,
+    manual_reason: row.manual_reason || "",
+    original: row.original || null,
+    edited_by: row.edited_by || "",
+    added_by: row.added_by || "",
     confirmed_by: row.confirmed_by || "",
     confirmed_at: row.confirmed_at || null,
     coded: Boolean(row.coded),
@@ -605,4 +618,105 @@ export const rereadProject = async (projectId, override) => {
   const project = state.projects[projectId];
   if (!project?.file?.bytes) return null;
   return uploadProject({ filename: project.title_en, bytes: project.file.bytes, override });
+};
+
+// ---------- Analyst actions on lines. Every change keeps who did it and when. ----------
+const changeLines = (projectId, change) => {
+  const project = state.projects[projectId];
+  if (!project) return null;
+  project.lines = change(project.lines);
+  state = { ...state, active: projectId, projects: { ...state.projects, [projectId]: project } };
+  persist();
+  return snapshot(projectId);
+};
+
+// Confirms every suggestion except lines whose unit does not fit the norm.
+export const confirmAll = (projectId = state.active, actor = "") => confirmMatches(0, projectId, actor);
+
+// A reference price typed by the analyst when no FHN norm fits. A reason is required.
+export const setManualRate = (lineId, rate, reason, projectId = state.active, actor = "") => {
+  const value = Number(rate);
+  if (!Number.isFinite(value) || value < 0 || !String(reason || "").trim()) return null;
+  return changeLines(projectId, (lines) => lines.map((row) => (row.id !== lineId ? row : {
+    ...row,
+    manual_rate: value,
+    manual_reason: String(reason).trim(),
+    match: "confirmed",
+    included: row.gap ? row.included !== false : true,
+    confirmed_by: actor,
+    confirmed_at: Date.now(),
+  })));
+};
+
+export const clearManualRate = (lineId, projectId = state.active) => changeLines(projectId, (lines) => lines.map((row) => {
+  if (row.id !== lineId) return row;
+  const { manual_rate: _rate, manual_reason: _reason, ...rest } = row;
+  return { ...rest, match: "needs_review", included: false, confirmed_by: "", confirmed_at: null };
+}));
+
+// Corrects quantity, unit or contractor price. The file's values are kept the first time.
+export const editLine = (lineId, patch, projectId = state.active, actor = "") => changeLines(projectId, (lines) => lines.map((row) => {
+  if (row.id !== lineId) return row;
+  const original = row.original || { qty: row.qty, unit: row.unit, contractor_rate: row.contractor_rate, contractor_amount: row.contractor_amount };
+  const next = { ...row, original, edited_by: actor, edited_at: Date.now() };
+  if (patch.qty != null && patch.qty !== "" && Number.isFinite(Number(patch.qty))) next.qty = String(Number(patch.qty));
+  if (patch.unit != null) next.unit = String(patch.unit).trim();
+  if (patch.contractor_rate !== undefined) {
+    const value = patch.contractor_rate === "" || patch.contractor_rate == null ? null : Number(patch.contractor_rate);
+    next.contractor_rate = value == null || !Number.isFinite(value) ? null : String(value);
+    next.gap = next.contractor_rate == null;
+  }
+  next.contractor_amount = null;
+  return next;
+}));
+
+// A line the contractor left out. Without a price it counts as a missing item.
+export const addLine = (fields, projectId = state.active, actor = "") => {
+  const name = String(fields.name || "").trim();
+  const qty = Number(fields.qty);
+  const manual = fields.manual_rate === "" || fields.manual_rate == null ? null : Number(fields.manual_rate);
+  if (!name || !Number.isFinite(qty) || qty <= 0) return null;
+  if (!normByCode(fields.code) && manual == null) return null;
+  const rate = fields.contractor_rate === "" || fields.contractor_rate == null ? null : Number(fields.contractor_rate);
+  const row = {
+    id: `a${Date.now().toString(36)}`,
+    qty: String(qty),
+    contractor_rate: rate == null || !Number.isFinite(rate) ? null : String(rate),
+    contractor_amount: null,
+    match: "confirmed",
+    confidence: "1",
+    suggested_code: normByCode(fields.code) ? fields.code : "",
+    included: true,
+    gap: rate == null || !Number.isFinite(rate),
+    coded: true,
+    source_name: name,
+    unit: String(fields.unit || "").trim(),
+    added_by: actor || "analyst",
+    added_at: Date.now(),
+    confirmed_by: actor,
+    confirmed_at: Date.now(),
+    ...(manual != null ? { manual_rate: manual, manual_reason: String(fields.manual_reason || "").trim() || "Added by analyst" } : {}),
+  };
+  return changeLines(projectId, (lines) => [...lines, row]);
+};
+
+export const removeLine = (lineId, projectId = state.active) => changeLines(projectId, (lines) => lines.filter((row) => !(row.id === lineId && row.added_by)));
+
+// Typed search over the norm book: code prefix first, then the most words matched.
+export const searchNorms = (query, limit = 8) => {
+  const q = String(query || "").trim().toLowerCase();
+  const all = listNorms();
+  if (!q) return all.slice(0, limit);
+  const words = q.split(/\s+/).filter(Boolean);
+  return all
+    .map((norm) => {
+      const hay = `${norm.code} ${norm.name_en} ${norm.name_az} ${norm.section_en} ${norm.section_az}`.toLowerCase();
+      const codeHit = norm.code.startsWith(q) ? 10 : 0;
+      const hits = words.filter((word) => hay.includes(word)).length;
+      return { norm, score: codeHit + hits };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((item) => item.norm);
 };

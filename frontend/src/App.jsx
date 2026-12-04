@@ -11,6 +11,9 @@ import {
   FileText,
   LayoutDashboard,
   Lock,
+  Pencil,
+  Plus,
+  Search,
   MessageSquare,
   Ban,
   ScanText,
@@ -57,6 +60,13 @@ import {
   inspectProject,
   inspectBytes,
   rereadProject,
+  addLine,
+  clearManualRate,
+  confirmAll,
+  editLine,
+  removeLine,
+  searchNorms,
+  setManualRate,
 } from "./engine/store.js";
 
 const toast = (message) => {
@@ -283,6 +293,162 @@ const StatusCell = ({ line, text, onGap }) => (
     ) : null}
   </div>
 );
+
+// Typed norm search: code or words, in English or Azerbaijani.
+const NormSearch = ({ text, lang, value, onPick, autoFocus = false }) => {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const chosen = value ? listNorms().find((norm) => norm.code === value) : null;
+  const results = open ? searchNorms(query, 8) : [];
+  const label = (norm) => `${norm.code} ${lang === "az" ? norm.name_az : norm.name_en}`;
+  return (
+    <div className="norm-search">
+      <Search size={14} />
+      <input
+        value={open ? query : (chosen ? label(chosen) : "")}
+        placeholder={text.searchNorm}
+        autoFocus={autoFocus}
+        onFocus={() => { setQuery(""); setOpen(true); }}
+        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        onChange={(event) => setQuery(event.target.value)}
+        aria-label={text.searchNorm}
+      />
+      {open ? (
+        <ul className="norm-results" role="listbox">
+          {results.length ? results.map((norm) => (
+            <li key={norm.code}>
+              <button type="button" onMouseDown={(event) => { event.preventDefault(); onPick(norm.code); setOpen(false); }}>
+                <span className="code">{norm.code}</span>
+                <b>{lang === "az" ? norm.name_az : norm.name_en}</b>
+                <small>{norm.unit}</small>
+              </button>
+            </li>
+          )) : <li className="norm-empty">{text.noNorm}</li>}
+        </ul>
+      ) : null}
+    </div>
+  );
+};
+
+// Match a line: pick a norm, or type a reference price with a reason.
+const MatchFix = ({ line, text, lang, code, onCode, onConfirm, onManual }) => {
+  const [manual, setManual] = useState(false);
+  const [price, setPrice] = useState("");
+  const [reason, setReason] = useState("");
+  const ready = price !== "" && Number.isFinite(Number(String(price).replace(",", "."))) && reason.trim();
+  return (
+    <div className="match-fix">
+      <small>{manual ? text.manualHint : text.confirmHint}{!manual && Number(line.confidence) > 0 && Number(line.confidence) < 1 ? <b className="conf">{text.confidence(Math.round(Number(line.confidence) * 100))}</b> : null}</small>
+      {manual ? (
+        <div className="manual-form">
+          <input className="price-input" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder={text.manualPrice(line.unit)} aria-label={text.manualPrice(line.unit)} />
+          <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder={text.manualReason} aria-label={text.manualReason} />
+          <button type="button" className="btn btn-soft" disabled={!ready} onClick={() => onManual(Number(String(price).replace(",", ".")), reason)}><Check size={14} /> {text.save}</button>
+        </div>
+      ) : (
+        <div>
+          <NormSearch text={text} lang={lang} value={code} onPick={onCode} />
+          <button type="button" className="btn btn-soft" onClick={onConfirm}><Check size={14} /> {text.confirm}</button>
+        </div>
+      )}
+      <button type="button" className="link-btn small" onClick={() => setManual((v) => !v)}>{manual ? text.useNorm : text.enterPrice}</button>
+    </div>
+  );
+};
+
+// Correct quantity, unit or contractor price. The file's values stay on record.
+const LineEditor = ({ line, text, onSave, onCancel }) => {
+  const [qty, setQty] = useState(line.qty);
+  const [unit, setUnit] = useState(line.unit);
+  const [rate, setRate] = useState(line.contractor_rate ?? "");
+  const num = (v) => String(v).replace(",", ".");
+  return (
+    <div className="line-editor">
+      <label><span>{text.qty}</span><input inputMode="decimal" value={qty} onChange={(event) => setQty(event.target.value)} /></label>
+      <label><span>{text.unit}</span><input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
+      <label><span>{text.theirRate}</span><input inputMode="decimal" value={rate} placeholder={text.noPrice} onChange={(event) => setRate(event.target.value)} /></label>
+      <button type="button" className="btn btn-soft" onClick={() => onSave({ qty: num(qty), unit, contractor_rate: rate === "" ? null : num(rate) })}><Check size={14} /> {text.save}</button>
+      <button type="button" className="link-btn small" onClick={onCancel}>{text.mapCancel}</button>
+    </div>
+  );
+};
+
+// A line the contractor left out.
+const AddLineForm = ({ text, lang, initial, onAdd, onCancel }) => {
+  const [name, setName] = useState(initial?.name || "");
+  const [code, setCode] = useState(initial?.code || "");
+  const [unit, setUnit] = useState(initial?.unit || "");
+  const [qty, setQty] = useState("");
+  const [rate, setRate] = useState("");
+  const [manual, setManual] = useState(false);
+  const [refPrice, setRefPrice] = useState("");
+  const num = (v) => String(v).replace(",", ".");
+  const ready = name.trim() && Number(num(qty)) > 0 && (manual ? Number.isFinite(Number(num(refPrice))) && refPrice !== "" : Boolean(code));
+  return (
+    <section className="add-line">
+      <h3>{text.addLineTitle}</h3>
+      <p>{text.addLineLead}</p>
+      <div className="add-grid">
+        <label className="wide"><span>{text.work}</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={text.addLineName} /></label>
+        <label className="wide">
+          <span>{manual ? text.manualPrice(unit || text.unit.toLowerCase()) : text.suggested}</span>
+          {manual
+            ? <input inputMode="decimal" value={refPrice} onChange={(event) => setRefPrice(event.target.value)} />
+            : <NormSearch text={text} lang={lang} value={code} onPick={(picked) => { setCode(picked); const norm = listNorms().find((n) => n.code === picked); if (norm && !unit) setUnit(norm.unit); if (norm && !name) setName(lang === "az" ? norm.name_az : norm.name_en); }} />}
+        </label>
+        <label><span>{text.unit}</span><input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
+        <label><span>{text.qty}</span><input inputMode="decimal" value={qty} onChange={(event) => setQty(event.target.value)} /></label>
+        <label><span>{text.theirRate}</span><input inputMode="decimal" value={rate} placeholder={text.noPrice} onChange={(event) => setRate(event.target.value)} /></label>
+      </div>
+      <div className="add-actions">
+        <button type="button" className="link-btn small" onClick={() => setManual((v) => !v)}>{manual ? text.useNorm : text.enterPrice}</button>
+        <span className="grow" />
+        <button type="button" className="btn btn-ghost" onClick={onCancel}>{text.mapCancel}</button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={!ready}
+          onClick={() => onAdd({ name, code: manual ? "" : code, unit, qty: num(qty), contractor_rate: rate === "" ? null : num(rate), manual_rate: manual ? num(refPrice) : null })}
+        >
+          <Plus size={15} /> {text.addLine}
+        </button>
+      </div>
+    </section>
+  );
+};
+
+// Confirm every suggestion, after seeing how confident they are.
+const ConfirmAllDialog = ({ review, text, onConfirm, onClose }) => {
+  const waiting = review.lines.filter((line) => line.match === "needs_review");
+  const clash = waiting.filter((line) => line.unit_clash).length;
+  const usable = waiting.filter((line) => !line.unit_clash);
+  const band = (min, max) => usable.filter((line) => Number(line.confidence) >= min && Number(line.confidence) < max).length;
+  const rows = [
+    { key: "high", label: text.bandHigh, n: band(0.6, 2) },
+    { key: "mid", label: text.bandMid, n: band(0.3, 0.6) },
+    { key: "low", label: text.bandLow, n: band(-1, 0.3) },
+  ];
+  return createPortal(
+    <div className="map-overlay" role="dialog" aria-modal="true" aria-label={text.confirmAllTitle}>
+      <div className="confirm-dialog">
+        <h2>{text.confirmAllTitle}</h2>
+        <p>{text.confirmAllLead}</p>
+        <ul className="bands">
+          {rows.map((row) => (
+            <li key={row.key} className={`b-${row.key}`}><i /><span>{row.label}</span><b>{row.n}</b></li>
+          ))}
+        </ul>
+        {clash ? <p className="warn-line">{text.confirmAllClash(clash)}</p> : null}
+        {rows[2].n ? <p className="warn-line">{text.confirmAllLow(rows[2].n)}</p> : null}
+        <div className="confirm-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>{text.mapCancel}</button>
+          <button type="button" className="btn btn-primary" disabled={!usable.length} onClick={onConfirm}><Check size={15} /> {text.confirmAllGo(usable.length)}</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+};
 
 const MAP_FIELDS = ["work", "unit", "qty", "rate", "rateMaterial", "rateLabour", "amount", "code"];
 
@@ -516,6 +682,9 @@ const Review = ({ lang, review, setReview }) => {
   const [codes, setCodes] = useState({});
   const [focus, setFocus] = useState("all");
   const [mapping, setMapping] = useState(null);
+  const [editing, setEditing] = useState("");
+  const [adding, setAdding] = useState(null);
+  const [confirmingAll, setConfirmingAll] = useState(false);
   const PAGE = 200;
   const [limit, setLimit] = useState(PAGE);
   const name = (line) => (lang === "az" ? line.name_az : line.name_en);
@@ -543,6 +712,11 @@ const Review = ({ lang, review, setReview }) => {
         <div className="head-actions">
           {review.source === "sample" ? (
             <button type="button" className="btn btn-ghost" onClick={() => apply(resetSample())}>{text.reset}</button>
+          ) : null}
+          {waiting ? (
+            <button type="button" className="btn btn-primary" onClick={() => setConfirmingAll(true)}>
+              <Check size={15} /> {text.confirmAllButton}
+            </button>
           ) : null}
           <button type="button" className="btn btn-ghost" onClick={() => downloadBlob(`${review.title_en.replace(/\.(csv|txt|xlsx?|xlsm|pdf|docx?)$/i, "")} check.csv`, reportCsv(review.id), "text/csv")}>
             <Download size={15} /> {text.exportTable}
@@ -622,6 +796,7 @@ const Review = ({ lang, review, setReview }) => {
         <div><span>{text.material}</span><b>{money(review.score.parts?.material)}</b></div>
         <div><span>{text.overhead}</span><b>{money(review.score.parts?.overhead)}</b></div>
         <div><span>{text.profit}</span><b>{money(review.score.parts?.profit)}</b></div>
+        {Number(review.score.parts?.other) ? <div><span>{text.otherManual}</span><b>{money(review.score.parts?.other)}</b></div> : null}
       </section>
 
       <div className="table-card wide">
@@ -686,23 +861,42 @@ const Review = ({ lang, review, setReview }) => {
                       {line.desn ? <span className="desn-ref">{line.desn.code}, {line.desn.title}</span> : null}
                       {line.unit_clash ? <span className="desn-ref">{line.unit} / {line.ref_unit}</span> : null}
                       {line.gap ? <span className="row-note">{text.missingRow}</span> : null}
-                      {line.confirmed_by ? <span className="row-note ok"><Check size={12} /> {line.confirmed_by}</span> : null}
+                      {line.manual_rate != null ? (
+                        <span className="row-note manual">
+                          {text.manualNote(money(line.manual_rate), line.manual_reason)}
+                          <button type="button" className="link-btn small" onClick={() => apply(clearManualRate(line.id, review.id))}>{text.undo}</button>
+                        </span>
+                      ) : null}
+                      {line.original ? (
+                        <span className="row-note edited">{text.editedNote(line.edited_by, line.original.qty, line.original.unit, line.original.contractor_rate == null ? text.noPrice : money(line.original.contractor_rate))}</span>
+                      ) : null}
+                      {line.added_by ? (
+                        <span className="row-note added">
+                          {text.addedNote(line.added_by)}
+                          <button type="button" className="link-btn small" onClick={() => { apply(removeLine(line.id, review.id)); toast(text.lineRemoved); }}>{text.removeProject}</button>
+                        </span>
+                      ) : null}
+                      {line.confirmed_by && !line.added_by ? <span className="row-note ok"><Check size={12} /> {line.confirmed_by}</span> : null}
+                      {editing === line.id ? (
+                        <LineEditor
+                          line={line}
+                          text={text}
+                          onCancel={() => setEditing("")}
+                          onSave={(patch) => { apply(editLine(line.id, patch, review.id, actor)); setEditing(""); toast(text.lineEdited); }}
+                        />
+                      ) : (
+                        <button type="button" className="edit-btn" onClick={() => setEditing(line.id)} aria-label={text.editValues}><Pencil size={12} /> {text.editValues}</button>
+                      )}
                       {line.match === "needs_review" ? (
-                        <div className="match-fix">
-                          <small>{text.confirmHint}{Number(line.confidence) > 0 && Number(line.confidence) < 1 ? <b className="conf">{text.confidence(Math.round(Number(line.confidence) * 100))}</b> : null}</small>
-                          <div>
-                            <select value={codes[line.id] || line.code} onChange={(event) => setCodes({ ...codes, [line.id]: event.target.value })} aria-label={text.suggested}>
-                              {review.norm_choices.map((option) => (
-                                <option key={option.code} value={option.code}>
-                                  {option.code} {lang === "az" ? option.name_az : option.name_en}
-                                </option>
-                              ))}
-                            </select>
-                            <button type="button" className="btn btn-soft" onClick={() => { apply(confirmLine(line.id, codes[line.id] || line.code, review.id, actor)); toast(text.toastConfirmed); }}>
-                              <Check size={14} /> {text.confirm}
-                            </button>
-                          </div>
-                        </div>
+                        <MatchFix
+                          line={line}
+                          text={text}
+                          lang={lang}
+                          code={codes[line.id] || line.code}
+                          onCode={(picked) => setCodes({ ...codes, [line.id]: picked })}
+                          onConfirm={() => { apply(confirmLine(line.id, codes[line.id] || line.code, review.id, actor)); toast(text.toastConfirmed); }}
+                          onManual={(price, reason) => { apply(setManualRate(line.id, price, reason, review.id, actor)); toast(text.manualSaved); }}
+                        />
                       ) : null}
                     </td>
                     <td>{line.unit}</td>
@@ -726,6 +920,7 @@ const Review = ({ lang, review, setReview }) => {
                       <span className="code">{item.code}</span>
                       <span className="work-name">{lang === "az" ? item.name_az : item.name_en}</span>
                       <span className="row-note">{text.scopeRow}</span>
+                      <button type="button" className="link-btn small" onClick={() => setAdding({ name: lang === "az" ? item.name_az : item.name_en, code: item.code, unit: item.unit })}><Plus size={12} /> {text.addAsMissing}</button>
                     </td>
                     <td />
                     <td />
@@ -742,6 +937,40 @@ const Review = ({ lang, review, setReview }) => {
             ) : null}
           </tbody>
         </table>
+        <div className="add-line-bar">
+          <button type="button" className="btn btn-ghost" onClick={() => setAdding({})}><Plus size={15} /> {text.addLineTitle}</button>
+        </div>
+        {adding ? (
+          <AddLineForm
+            text={text}
+            lang={lang}
+            initial={adding}
+            onCancel={() => setAdding(null)}
+            onAdd={(fields) => {
+              const next = addLine(fields, review.id, actor);
+              if (next) {
+                setReview(next);
+                setAdding(null);
+                toast(text.lineAdded);
+              }
+            }}
+          />
+        ) : null}
+        {confirmingAll ? (
+          <ConfirmAllDialog
+            review={review}
+            text={text}
+            onClose={() => setConfirmingAll(false)}
+            onConfirm={() => {
+              const result = confirmAll(review.id, actor);
+              if (result) {
+                setReview(result.snapshot);
+                toast(text.bulkDone(result.count));
+              }
+              setConfirmingAll(false);
+            }}
+          />
+        ) : null}
         {visible.length > limit ? (
           <div className="show-more">
             <span>{text.showingOf(limit, visible.length)}</span>
