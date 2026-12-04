@@ -6,7 +6,7 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!assets/|samples/|fonts/|abb-mark\\.png).*)",
+      "source": "/((?!assets/|samples/|fonts/|kapital-mark\\.svg).*)",
       "destination": "/index.html"
     }
   ],

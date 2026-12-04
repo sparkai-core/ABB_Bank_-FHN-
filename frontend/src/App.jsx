@@ -103,9 +103,9 @@ const CodeMark = ({ light, text }) => (
 
 const Brand = ({ onDark = false, hint }) => (
   <div className={`brand${onDark ? " on-dark" : ""}`}>
-    <img src="/abb-mark.png" alt="" />
+    <img src="/kapital-mark.svg" alt="" />
     <div>
-      <strong>ABB</strong>
+      <strong>Kapital Bank</strong>
       <span>{hint}</span>
     </div>
   </div>
@@ -200,7 +200,7 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
                 <label className="field">
                   <span>{text.password}</span>
                   <div className="password-wrap">
-                    <input className="input" type={show ? "text" : "password"} required minLength={creating ? 8 : 1} autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={text.passwordPh} />
+                    <input className="input" type={show ? "text" : "password"} required minLength={creating ? 8 : 1} autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={creating ? text.passwordPh : ""} />
                     <button type="button" onClick={() => setShow((value) => !value)}>{show ? text.hide : text.show}</button>
                   </div>
                 </label>
