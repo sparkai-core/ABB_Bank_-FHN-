@@ -69,12 +69,26 @@ const clean = (raw) => {
   return { ...prefs, index: priceIndex(prefs) };
 };
 
-export const readPrefs = () => {
+let cacheRaw;
+let cacheValue;
+// Called for every line of every estimate, so the parsed result is reused until the stored text changes.
+export const prefsVersion = () => {
   try {
-    return clean(JSON.parse(localStorage.getItem(KEY) || "null") || {});
+    return localStorage.getItem(KEY) || "";
   } catch {
-    return clean({});
+    return "";
   }
+};
+export const readPrefs = () => {
+  const raw = prefsVersion();
+  if (raw === cacheRaw && cacheValue) return { ...cacheValue };
+  try {
+    cacheValue = clean(JSON.parse(raw || "null") || {});
+  } catch {
+    cacheValue = clean({});
+  }
+  cacheRaw = raw;
+  return { ...cacheValue };
 };
 
 export const savePrefs = (patch) => {

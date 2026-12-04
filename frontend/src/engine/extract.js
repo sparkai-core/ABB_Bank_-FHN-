@@ -12,10 +12,13 @@ const ALIASES = {
     "is", "ish", "isin", "isinadi", "islerin", "islerinadi", "tesvir", "ad", "adi", "наименование", "наименованиеработ", "работа", "работы", "описание"],
   unit: ["unit", "units", "uom", "measure", "vahid", "olcu", "olcuvahidi", "ed", "едизм", "ед", "единица", "единицаизмерения", "измерения"],
   qty: ["qty", "quantity", "count", "volume", "miqdar", "miqdari", "miq", "hecm", "hecmi", "кол", "количество", "колво", "объем"],
-  rate: ["rate", "price", "unitprice", "unitrate", "priceperunit", "qiymet", "qiymeti", "vahidqiymet", "vahidqiymeti", "vahidinqiymeti",
+  rate: ["rate", "price", "unitprice", "unitrate", "unitcost", "costperunit", "priceperunit", "qiymet", "qiymeti", "vahidqiymet", "vahidqiymeti", "vahidinqiymeti",
     "цена", "ценазаед", "ценазаединицу", "стоимостьединицы"],
-  amount: ["amount", "sum", "total", "value", "cost", "mebleg", "meblegi", "umumimebleg", "cemi", "сумма", "стоимость", "всего"],
-  code: ["code", "kod", "kodu", "desn", "norm", "norma", "itemcode", "шифр", "код", "обоснование"],
+  amount: ["amount", "amt", "sum", "total", "totalprice", "totalcost", "totalamount", "value", "cost", "mebleg", "meblegi", "umumimebleg", "cemi", "сумма", "стоимость", "всего"],
+  code: ["code", "kod", "kodu", "desn", "norm", "norma", "itemcode", "codeanditem", "codeanditemofthestandard", "шифр", "код", "обоснование"],
+  num: ["no", "nr", "nn", "number", "itemno", "itemnumber", "sira", "sirano", "pricetablenumber", "пп", "нпп", "номер"],
+  rateMaterial: ["unitmaterialprice", "unitmaterialcost", "materialprice", "materialunitprice", "materialcost"],
+  rateLabour: ["unitlabourprice", "unitlaborprice", "unitlabourcost", "unitlaborcost", "labourprice", "laborprice", "unitworkprice", "workprice"],
 };
 const HEADERS = Object.fromEntries(Object.entries(ALIASES).map(([field, names]) => [field, new Set(names.map(key))]));
 
@@ -35,9 +38,25 @@ const fieldOf = (cell) => {
 };
 
 // Total, subtotal and tax rows are skipped when they carry no unit price.
-const TOTAL_PREFIXES = ["total", "subtotal", "grandtotal", "sum", "cemi", "yekun", "umumi", "edv", "vat", "tax",
+const TOTAL_PREFIXES = ["total", "subtotal", "grandtotal", "final", "overall", "sum", "cemi", "yekun", "umumi", "edv", "vat", "tax",
   "итого", "всего", "ндс", "налог"].map(key);
 const isTotalRow = (work) => TOTAL_PREFIXES.some((prefix) => key(work).startsWith(prefix));
+
+// Estimate level additions written as rows: temporary buildings, contingency, winter works, VAT.
+// "Overhead" alone is real work (overhead cables, overhead crane); only overhead costs are a charge.
+const MARKUP = /^\s*(total\s+)?(temporary buildings|contingency|unforeseen|unaccounted|additional costs arising|winter|overheads\b|overhead costs|estimated profit|planned savings|vat\b|ədv|ndv|ндс|müvəqqəti bina|gözlənilməz)/i;
+
+// "1000 m3" -> 1000 x m3, so rates compare per base unit.
+const SCALED_UNIT = /^\s*(10|100|1000)\s*(m3|m³|m2|m²|m|t|ton|pcs|ədəd|шт)\b\s*(.*)$/i;
+
+// Lines that price only one part of the work.
+const partFromText = (work) => {
+  const match = String(work).match(/\(\s*only\s+(labou?r|material)s?\b/i) || String(work).match(/\(\s*yalnız\s+(əmək|material)/i);
+  if (!match) return "";
+  return /labou?r|əmək/i.test(match[1]) ? "labour" : "material";
+};
+
+const NORM_CODE = /\b\d{2}-\d{2}-\d{3}-\d{2}\b/;
 
 const asNumber = (value) => {
   const raw = String(value ?? "").trim();
@@ -277,24 +296,27 @@ const sheetRows = (xml, shared) => {
   return rows;
 };
 
-const xlsxTable = async (bytes) => {
-  const files = await unzip(bytes);
-  return xlsxFromFiles(files);
+const xlsxRows = (files, markups) => {
+  const shared = files["xl/sharedStrings.xml"] ? sharedStrings(decodeText(files["xl/sharedStrings.xml"])) : [];
+  const sheets = Object.keys(files)
+    .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
+    .sort((a, b) => Number(a.match(/(\d+)\.xml$/i)[1]) - Number(b.match(/(\d+)\.xml$/i)[1]));
+  if (!sheets.length) throw new Error("This Excel file has no sheet.");
+  const parsed = sheets.map((name) => {
+    const sheetMarkups = [];
+    const lines = rowsFromTable(sheetRows(decodeText(files[name]), shared), sheetMarkups);
+    return { lines, sheetMarkups };
+  });
+  // Estimate sheets have a column header row; title or note sheets do not.
+  const withHeader = parsed.filter((sheet) => sheet.lines.hasHeader && sheet.lines.length);
+  const pool = withHeader.length ? withHeader : parsed;
+  const largest = Math.max(0, ...pool.map((sheet) => sheet.lines.length));
+  // A summary sheet repeats totals of the other sheets: few lines next to a much larger sheet.
+  const kept = pool.filter((sheet) => sheet.lines.length && !(sheet.lines.length < 20 && sheet.lines.length < largest * 0.1));
+  kept.forEach((sheet) => markups.push(...sheet.sheetMarkups));
+  return kept.flatMap((sheet) => sheet.lines);
 };
 
-const xlsxFromFiles = (files) => {
-  const shared = files["xl/sharedStrings.xml"] ? sharedStrings(decodeText(files["xl/sharedStrings.xml"])) : [];
-  const sheets = Object.keys(files).filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name));
-  if (!sheets.length) throw new Error("This Excel file has no sheet.");
-  let best = [];
-  let bestLines = -1;
-  sheets.forEach((name) => {
-    const rows = sheetRows(decodeText(files[name]), shared);
-    const lines = rowsFromTable(rows).length;
-    if (lines > bestLines) { best = rows; bestLines = lines; }
-  });
-  return best;
-};
 
 const wordText = (xml) => [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((match) => unescapeXml(match[1])).join("");
 
@@ -395,7 +417,7 @@ const htmlTable = (text) => {
 
 const looksLikeHtml = (text) => /^\s*(<!doctype|<html|<table|<\?xml)/i.test(text);
 
-const rowsFromTable = (table) => {
+const rowsFromTable = (table, markups = []) => {
   if (!table.length) return [];
   let headerAt = -1;
   let best = 1;
@@ -424,6 +446,7 @@ const rowsFromTable = (table) => {
     let rate = null;
     let amount = null;
     let code = "";
+    let splitPart = "";
     if (Object.keys(headerMap).length) {
       work = headerMap.work != null ? (cells[headerMap.work] || "") : "";
       unit = headerMap.unit != null ? (cells[headerMap.unit] || "") : "";
@@ -431,6 +454,13 @@ const rowsFromTable = (table) => {
       rate = headerMap.rate != null ? asNumber(cells[headerMap.rate]) : null;
       amount = headerMap.amount != null ? asNumber(cells[headerMap.amount]) : null;
       code = headerMap.code != null ? (cells[headerMap.code] || "") : "";
+      if (rate == null && (headerMap.rateMaterial != null || headerMap.rateLabour != null)) {
+        const material = headerMap.rateMaterial != null ? asNumber(cells[headerMap.rateMaterial]) : null;
+        const labour = headerMap.rateLabour != null ? asNumber(cells[headerMap.rateLabour]) : null;
+        if (material != null || labour != null) rate = (material || 0) + (labour || 0);
+        if (material && !labour) splitPart = "material";
+        else if (labour && !material) splitPart = "labour";
+      }
     } else {
       const bits = (cells.length === 1 ? cells[0].split(/\s+/) : cells).map((cell) => String(cell).trim()).filter(Boolean);
       const numbers = [];
@@ -441,16 +471,40 @@ const rowsFromTable = (table) => {
       rate = numbers[1] ?? null;
       amount = numbers[2] ?? null;
     }
-    if (!work || fieldOf(work) === "work") return;
+    // A priced row with no description is a mistake in the estimate; keep it visible for the analyst.
+    if (!work && qty != null && (rate != null || amount != null)) work = "Line without description";
+    // A repeated header row names the column exactly; a description that merely starts with "Works" is real work.
+    if (!work || HEADERS.work.has(key(work))) return;
     if (/^[\d\s.,()№#-]+$/.test(work)) return;
-    if (isTotalRow(work) && rate == null) return;
+    // Without a header, a line needs at least one number to be work rather than a title.
+    if (headerAt < 0 && rate == null && amount == null && qty == null) return;
+    // Zero quantity and no price: nothing is priced, so there is nothing to check.
+    if (qty === 0 && rate == null && amount == null) return;
     const bare = !code && !unit && rate == null && amount == null && qty == null;
     if (bare) return;
+    // Overheads, profit, contingency and similar charges are kept apart from the work lines.
+    if (MARKUP.test(work) && (amount != null || rate != null)) {
+      markups.push({ name: work, amount: amount ?? (rate != null ? rate * (qty ?? 1) : null) });
+      return;
+    }
+    if (isTotalRow(work) && (!unit || rate == null)) return;
     if (qty == null) qty = 1;
     if (amount == null && rate != null) amount = rate * qty;
-    if (rate == null && amount != null && qty) rate = Math.round((amount / qty) * 100) / 100;
-    rows.push({ name: work, unit, qty, rate, amount, code: code.trim() });
+    if (rate == null && amount != null && qty) rate = Math.round((amount / qty) * 10000) / 10000;
+    let unitNote = "";
+    const scaled = String(unit).match(SCALED_UNIT);
+    if (scaled && qty != null) {
+      const factor = Number(scaled[1]);
+      unitNote = unit;
+      unit = `${scaled[2]}${scaled[3] ? ` ${scaled[3]}` : ""}`.trim();
+      // Round away floating point tails such as 308.04999999999995.
+      qty = Math.round(qty * factor * 1e6) / 1e6;
+      if (rate != null) rate = Math.round((rate / factor) * 1e8) / 1e8;
+    }
+    if (!code) code = (String(work).match(NORM_CODE) || [""])[0];
+    rows.push({ name: work, unit, qty, rate, amount, code: code.trim(), part: partFromText(work) || splitPart, unit_note: unitNote });
   });
+  rows.hasHeader = headerAt >= 0;
   return rows;
 };
 
@@ -474,12 +528,14 @@ export const readFile = async (filename, bytes) => {
     }
   }
   let table;
+  let rows = null;
+  const markups = [];
   if (kindOf === "zip" || kind === "xlsx" || kind === "xlsm" || kind === "docx") {
     const files = kindOf === "zip" || kind === "xlsx" || kind === "xlsm" || kind === "docx" ? await unzip(data) : null;
     if (files?.["word/document.xml"]) table = docxFromFiles(files);
-    else if (files && Object.keys(files).some((name) => name.startsWith("xl/worksheets/"))) table = xlsxFromFiles(files);
+    else if (files && Object.keys(files).some((name) => name.startsWith("xl/worksheets/"))) rows = xlsxRows(files, markups);
     else if (kind === "docx") table = await docxTable(data);
-    else if (kind === "xlsx" || kind === "xlsm") table = await xlsxTable(data);
+    else if (kind === "xlsx" || kind === "xlsm") rows = xlsxRows(await unzip(data), markups);
     else throw new Error("This Office file could not be opened.");
   } else if (kindOf === "pdf" || kind === "pdf") {
     try {
@@ -496,7 +552,7 @@ export const readFile = async (filename, bytes) => {
     if (looksLikeHtml(text)) table = htmlTable(text);
     else table = parseCsv(text, kind === "txt" || kind === "");
   } else throw new Error("Use a CSV, Excel, PDF, Word, or text file.");
-  const rows = rowsFromTable(table || []);
+  if (!rows) rows = rowsFromTable(table || [], markups);
   if (!rows.length) throw new Error("No lines of work were found in this file.");
-  return { rows, kind: kind || kindOf || "file" };
+  return { rows, markups, kind: kind || kindOf || "file" };
 };

@@ -2244,3 +2244,17 @@ body { font-feature-settings: "cv01", "cv11", "ss03"; }
 .kind-badge.k-xlsx { background: var(--ok-soft); color: var(--ok); }
 .kind-badge.k-pdf { background: var(--bad-soft); color: var(--bad); }
 .kind-badge.k-set { background: var(--surface-3); color: var(--ink-2); }
+
+/* Large estimates: paging and bulk confirm */
+.show-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.next-hint { align-items: flex-start; }
+.bulk-btn { margin-top: 6px; height: 34px; }

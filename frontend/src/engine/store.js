@@ -1,6 +1,7 @@
 import {
   PRICE_BOOK,
   listNorms,
+  normsVersion,
   sameUnit,
   scopeMissing,
   TENDER_PERIOD,
@@ -11,7 +12,8 @@ import {
 import { money, percent, rateParts } from "./pricing.js";
 import { scoreLines } from "./scoring.js";
 import { readFile } from "./extract.js";
-import { readPrefs } from "./prefs.js";
+import { prefsVersion, readPrefs } from "./prefs.js";
+import { idbGet, idbSet } from "./idb.js";
 import { desnFor } from "./desn.js";
 
 const STORAGE_KEY = "smeta.projects.v1";
@@ -71,35 +73,81 @@ const blankState = () => ({
   active: "sample",
 });
 
-const loadState = () => {
+const normalise = (parsed) => {
+  if (!parsed?.projects?.sample) return blankState();
+  if (!parsed.projects.bench) {
+    parsed.projects.bench = benchProject();
+    parsed.order = [...parsed.order.filter((id) => id !== "bench"), "bench"];
+  }
+  return parsed;
+};
+
+let state = blankState();
+
+// Loads saved work from IndexedDB, moving any older localStorage copy across once.
+export const initStore = async () => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return blankState();
-    const parsed = JSON.parse(raw);
-    if (!parsed?.projects?.sample) return blankState();
-    if (!parsed.projects.bench) {
-      parsed.projects.bench = benchProject();
-      parsed.order = [...parsed.order.filter((id) => id !== "bench"), "bench"];
+    const saved = await idbGet(STORAGE_KEY);
+    if (saved) {
+      state = normalise(saved);
+      return;
     }
-    return parsed;
+    const legacy = localStorage.getItem(STORAGE_KEY);
+    if (legacy) {
+      state = normalise(JSON.parse(legacy));
+      await idbSet(STORAGE_KEY, state);
+      localStorage.removeItem(STORAGE_KEY);
+    }
   } catch {
-    return blankState();
+    state = blankState();
   }
 };
 
-let state = loadState();
-
+// Saves are queued so the newest state always wins, and a failure is shown, never swallowed.
+let saving = false;
+let again = false;
 const persist = () => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore quota
+  again = true;
+  if (saving) return;
+  saving = true;
+  (async () => {
+    while (again) {
+      again = false;
+      try {
+        await idbSet(STORAGE_KEY, state);
+      } catch (err) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("smeta-toast", { detail: `Could not save: ${err?.message || "storage error"}` }));
+        }
+      }
+    }
+    saving = false;
+  })();
+};
+
+// Presented lines are reused until the lines, the settings or the prices change.
+const presentCache = new WeakMap();
+const scoreCache = new WeakMap();
+const presentAll = (lines) => {
+  const stamp = `${prefsVersion()}|${normsVersion()}`;
+  const hit = presentCache.get(lines);
+  if (hit && hit.stamp === stamp) return hit.value;
+  const value = lines.map(present);
+  presentCache.set(lines, { stamp, value });
+  return value;
+};
+const scoreAll = (presented) => {
+  let scored = scoreCache.get(presented);
+  if (!scored) {
+    scored = scoreLines(presented, readPrefs());
+    scoreCache.set(presented, scored);
   }
+  return scored;
 };
 
 const current = () => state.projects[state.active];
 
-const flagRow = (row, referenceAmount, computedAmount) => {
+const flagRow = (row, referenceAmount, computedAmount, prefs) => {
   if (row.gap || row.contractor_rate == null) return { flag: "gap", deviation: null };
   if (referenceAmount === 0) return { flag: "close", deviation: null };
   const computed = Number(computedAmount);
@@ -109,7 +157,6 @@ const flagRow = (row, referenceAmount, computedAmount) => {
     const tolerance = Math.max(0.05, Math.abs(computed) * 0.0005);
     if (Math.abs(stated - computed) > tolerance) return { flag: "arithmetic", deviation };
   }
-  const prefs = readPrefs();
   if (deviation <= prefs.under) return { flag: "under", deviation };
   if (deviation >= prefs.over) return { flag: "over", deviation };
   return { flag: "close", deviation };
@@ -118,14 +165,21 @@ const flagRow = (row, referenceAmount, computedAmount) => {
 const present = (row) => {
   const prefs = readPrefs();
   const norm = normByCode(row.suggested_code) || listNorms()[0];
-  const unit = rateParts(norm.labor, norm.machinist, norm.machine, norm.material, prefs.workType, prefs.index);
+  const full = rateParts(norm.labor, norm.machinist, norm.machine, norm.material, prefs.workType, prefs.index);
+  // A line marked "only labour is costed" is compared with the norm without materials,
+  // and "only material" with the material part alone.
+  const unit = row.part === "labour"
+    ? { ...full, material: 0, total: money(full.total - full.material) }
+    : row.part === "material"
+      ? { wage: 0, machine: 0, overhead: 0, profit: 0, material: full.material, total: full.material }
+      : full;
   const rate = unit.total;
   const qty = Number(row.qty);
   const scale = (value) => money(value * qty);
   const referenceAmount = scale(rate);
   const computedAmount = row.contractor_rate == null ? null : money(Number(row.contractor_rate) * qty);
   const unitClash = Boolean(row.unit && norm?.unit && !sameUnit(row.unit, norm.unit));
-  let { flag, deviation } = flagRow(row, referenceAmount, computedAmount ?? referenceAmount);
+  let { flag, deviation } = flagRow(row, referenceAmount, computedAmount ?? referenceAmount, prefs);
   if (unitClash && row.match !== "confirmed") {
     flag = "unit";
     deviation = null;
@@ -146,7 +200,7 @@ const present = (row) => {
     section_az: norm.section_az,
     section_en: norm.section_en,
     unit: row.unit || norm.unit,
-    qty: String(qty),
+    qty: String(Math.round(qty * 10000) / 10000),
     contractor_rate: row.contractor_rate == null ? null : money(row.contractor_rate).toFixed(2),
     contractor_amount: row.contractor_amount != null && row.contractor_amount !== ""
       ? money(row.contractor_amount).toFixed(2)
@@ -167,6 +221,8 @@ const present = (row) => {
     confidence: row.confidence,
     ref_unit: norm.unit,
     unit_clash: unitClash,
+    part: row.part || "",
+    unit_note: row.unit_note || "",
     confirmed_by: row.confirmed_by || "",
     confirmed_at: row.confirmed_at || null,
     coded: Boolean(row.coded),
@@ -178,8 +234,8 @@ const present = (row) => {
 
 const listProjects = () => state.order.map((projectId) => {
   const project = state.projects[projectId];
-  const presented = project.lines.map(present);
-  const scored = scoreLines(presented, readPrefs());
+  const presented = presentAll(project.lines);
+  const scored = scoreAll(presented);
   return {
     id: project.id,
     title_en: project.title_en,
@@ -206,8 +262,8 @@ export const snapshot = (projectId = state.active) => {
   const project = state.projects[projectId];
   if (!project) return null;
   const prefs = readPrefs();
-  const presented = project.lines.map(present);
-  const scored = scoreLines(presented, prefs);
+  const presented = presentAll(project.lines);
+  const scored = scoreAll(presented);
   return {
     id: project.id,
     title_az: project.title_az,
@@ -237,13 +293,13 @@ export const compareBoard = () => {
   const prefs = readPrefs();
   const files = state.order.map((id) => {
     const project = state.projects[id];
-    const lines = project.lines.map(present);
+    const lines = presentAll(project.lines);
     return {
       id: project.id,
       title_en: project.title_en,
       title_az: project.title_az,
       kind: project.kind,
-      score: scoreLines(lines, prefs),
+      score: scoreAll(lines),
       lines,
     };
   });
@@ -315,6 +371,30 @@ export const confirmLine = (lineId, code, projectId = state.active, actor = "") 
   return snapshot(projectId);
 };
 
+// Confirms every suggested match at or above a confidence, in one step. Unit clashes stay for a person.
+export const confirmMatches = (minConfidence, projectId = state.active, actor = "") => {
+  const project = state.projects[projectId];
+  if (!project) return null;
+  const now = Date.now();
+  let count = 0;
+  project.lines = project.lines.map((row) => {
+    if (row.match !== "needs_review" || Number(row.confidence) < minConfidence) return row;
+    const norm = normByCode(row.suggested_code);
+    if (!norm || (row.unit && !sameUnit(row.unit, norm.unit))) return row;
+    count += 1;
+    return {
+      ...row,
+      match: "confirmed",
+      included: row.gap ? row.included !== false : true,
+      confirmed_by: actor ? `${actor} (bulk)` : "bulk",
+      confirmed_at: now,
+    };
+  });
+  state = { ...state, active: projectId, projects: { ...state.projects, [projectId]: project } };
+  persist();
+  return { snapshot: snapshot(projectId), count };
+};
+
 export const setGap = (lineId, required, projectId = state.active) => {
   const project = state.projects[projectId];
   if (!project) return null;
@@ -382,7 +462,7 @@ export const dedupeProjects = () => {
 
 export const extractedRows = () => state.order.flatMap((id) => {
   const project = state.projects[id];
-  return project.lines.map(present).map((line) => ({
+  return presentAll(project.lines).map((line) => ({
     ...line,
     project_id: project.id,
     project_en: project.title_en,
@@ -412,6 +492,8 @@ export const uploadProject = async ({ filename, content, bytes }) => {
         coded,
         source_name: item.name,
         unit: item.unit || "",
+        part: item.part || "",
+        unit_note: item.unit_note || "",
       };
     }
     const { norm, score } = suggest(item.name);
@@ -428,6 +510,8 @@ export const uploadProject = async ({ filename, content, bytes }) => {
       coded,
       source_name: item.name,
       unit: item.unit || "",
+      part: item.part || "",
+      unit_note: item.unit_note || "",
     };
   });
   const existingId = state.order.find((id) => state.projects[id]?.title_en === filename);

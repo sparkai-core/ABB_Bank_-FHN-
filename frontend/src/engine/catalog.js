@@ -555,9 +555,33 @@ const readOverrides = () => {
   }
 };
 
-export const listNorms = () => NORMS.map((norm) => ({ ...norm, ...(readOverrides()[norm.code] || {}), code: norm.code }));
+export const normsVersion = () => {
+  try {
+    return localStorage.getItem(NORM_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+let bookRaw;
+let book = [];
+let bookIndex = new Map();
+const currentBook = () => {
+  const raw = normsVersion();
+  if (raw !== bookRaw) {
+    const overrides = readOverrides();
+    book = NORMS.map((norm) => ({ ...norm, ...(overrides[norm.code] || {}), code: norm.code }));
+    bookIndex = new Map(book.map((norm) => [norm.code, norm]));
+    bookRaw = raw;
+  }
+  return book;
+};
 
-export const normByCode = (code) => listNorms().find((norm) => norm.code === code) || null;
+export const listNorms = () => currentBook().map((norm) => ({ ...norm }));
+
+export const normByCode = (code) => {
+  currentBook();
+  return bookIndex.get(code) || null;
+};
 
 export const updateNormField = (code, field, value) => {
   if (!EDITABLE.includes(field) || !normByCode(code)) return listNorms();

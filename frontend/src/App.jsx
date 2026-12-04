@@ -39,6 +39,8 @@ import {
   clearUploads,
   compareBoard,
   confirmLine,
+  confirmMatches,
+  initStore,
   decide,
   dedupeProjects,
   downloadBlob,
@@ -278,7 +280,10 @@ const StatusCell = ({ line, text, onGap }) => (
   </div>
 );
 
-const FileProgress = ({ review, text, waiting }) => {
+const BULK_MIN = 0.6;
+
+const FileProgress = ({ review, text, waiting, onBulk }) => {
+  const bulk = review.lines.filter((line) => line.match === "needs_review" && !line.unit_clash && Number(line.confidence) >= BULK_MIN).length;
   const total = review.lines.length;
   const matched = review.lines.filter((line) => line.match === "confirmed").length;
   const flagged = review.lines.filter((line) => line.flag && line.flag !== "close").length + (review.scope?.length || 0);
@@ -304,7 +309,15 @@ const FileProgress = ({ review, text, waiting }) => {
           </li>
         ))}
       </ol>
-      <p className="next-hint"><span className="eyebrow">{text.nextStep}</span>{hint}</p>
+      <div className="next-hint">
+        <span className="eyebrow">{text.nextStep}</span>
+        <span>{hint}</span>
+        {waiting && bulk ? (
+          <button type="button" className="btn btn-primary bulk-btn" onClick={() => onBulk(BULK_MIN)}>
+            <Check size={14} /> {text.bulkConfirm(bulk, Math.round(BULK_MIN * 100))}
+          </button>
+        ) : null}
+      </div>
     </section>
   );
 };
@@ -314,6 +327,8 @@ const Review = ({ lang, review, setReview }) => {
   const [note, setNote] = useState(review.decision?.note || "");
   const [codes, setCodes] = useState({});
   const [focus, setFocus] = useState("all");
+  const PAGE = 200;
+  const [limit, setLimit] = useState(PAGE);
   const name = (line) => (lang === "az" ? line.name_az : line.name_en);
   const actor = currentUser()?.name || "";
   const section = (line) => (lang === "az" ? line.section_az : line.section_en);
@@ -349,7 +364,18 @@ const Review = ({ lang, review, setReview }) => {
         </div>
       </header>
 
-      <FileProgress review={review} text={text} waiting={waiting} />
+      <FileProgress
+        review={review}
+        text={text}
+        waiting={waiting}
+        onBulk={(min) => {
+          const result = confirmMatches(min, review.id, actor);
+          if (result) {
+            setReview(result.snapshot);
+            toast(text.bulkDone(result.count));
+          }
+        }}
+      />
 
       <section className="score">
         <div className="score-side">
@@ -396,7 +422,7 @@ const Review = ({ lang, review, setReview }) => {
               const n = count(id);
               if (id !== "all" && !n) return null;
               return (
-                <button key={id} type="button" className={focus === id ? "on" : ""} onClick={() => setFocus(id)}>
+                <button key={id} type="button" className={focus === id ? "on" : ""} onClick={() => { setFocus(id); setLimit(PAGE); }}>
                   {label} <em>{n}</em>
                 </button>
               );
@@ -425,7 +451,7 @@ const Review = ({ lang, review, setReview }) => {
             </tr>
           </thead>
           <tbody>
-            {visible.map((line, index, list) => {
+            {visible.slice(0, limit).map((line, index, list) => {
               const previous = list[index - 1];
               const showSection = !previous || previous.section_az !== line.section_az;
               return (
@@ -498,6 +524,13 @@ const Review = ({ lang, review, setReview }) => {
             ) : null}
           </tbody>
         </table>
+        {visible.length > limit ? (
+          <div className="show-more">
+            <span>{text.showingOf(limit, visible.length)}</span>
+            <button type="button" className="btn btn-ghost" onClick={() => setLimit((n) => n + PAGE)}>{text.showMore(Math.min(PAGE, visible.length - limit))}</button>
+            <button type="button" className="link-btn" onClick={() => setLimit(visible.length)}>{text.showAll}</button>
+          </div>
+        ) : null}
       </div>
 
       <section className="decision">
@@ -1779,6 +1812,7 @@ const App = () => {
     let alive = true;
     setBooting(true);
     const loadDesk = async () => {
+      await initStore();
       dedupeProjects();
       const samplesReady = localStorage.getItem("smeta.files.v8") === "1";
       if (!samplesReady) {
