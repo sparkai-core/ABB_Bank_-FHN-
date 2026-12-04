@@ -34,6 +34,7 @@ import { SOURCES, WAGE_RATES } from "./engine/sources.js";
 import catalogue from "./engine/desn-catalogue.json";
 import arxkomSmeta from "./engine/arxkom-smeta.json";
 import { rateParts } from "./engine/pricing.js";
+import { detectColumns, headerSignature, parseSheet, saveLayout } from "./engine/extract.js";
 import { BASE_YEARS, DEFAULT_PREFS, OVERS, SEVERES, THEMES, UNDERS, YEARS, applyTheme, readPrefs, savePrefs } from "./engine/prefs.js";
 import {
   clearUploads,
@@ -53,6 +54,9 @@ import {
   setGap,
   snapshot,
   uploadProject,
+  inspectProject,
+  inspectBytes,
+  rereadProject,
 } from "./engine/store.js";
 
 const toast = (message) => {
@@ -280,6 +284,190 @@ const StatusCell = ({ line, text, onGap }) => (
   </div>
 );
 
+const MAP_FIELDS = ["work", "unit", "qty", "rate", "rateMaterial", "rateLabour", "amount", "code"];
+
+const ReadingCard = ({ review, text, onAdjust }) => {
+  const r = review.reading;
+  if (!r) return null;
+  const used = r.sheets.filter((sheet) => sheet.included);
+  const matched = used.filter((sheet) => sheet.status === "match").length;
+  const stated = used.map((sheet) => sheet.largestStated).filter((v) => v != null);
+  const message = r.status === "match" ? text.readMatch
+    : r.status === "partial" ? text.readPartial(matched, used.length)
+      : r.status === "mismatch" ? text.readMismatch(money(Math.max(...stated)))
+        : text.readUnknown;
+  const tone = r.status === "match" ? "ok" : r.status === "mismatch" ? "warn" : "info";
+  return (
+    <section className={`reading-card t-${tone}`}>
+      <span className="reading-icon">{tone === "ok" ? <Check size={16} strokeWidth={3} /> : tone === "warn" ? <CircleHelp size={16} /> : <FileText size={16} />}</span>
+      <div className="reading-copy">
+        <b>{text.readTitle}</b>
+        <span>{text.readSummary(r.lines, used.length, r.sheets.length)}. {text.readLines} <Amount value={r.linesTotal} />{r.charges ? <>, {text.readCharges.toLowerCase()} <Amount value={r.charges} /></> : null}.</span>
+        <small>{message}</small>
+      </div>
+      {review.can_remap ? (
+        <button type="button" className="btn btn-ghost" onClick={onAdjust}>{text.adjustColumns}</button>
+      ) : null}
+    </section>
+  );
+};
+
+// Excel stores 125002.096 as 125002.09600000001; show it the way the analyst typed it.
+const previewCell = (value) => {
+  const text = String(value ?? "");
+  return /^-?\d+\.\d{5,}$/.test(text.trim()) ? String(Math.round(Number(text) * 1e4) / 1e4) : text.slice(0, 60);
+};
+
+const invert = (headerMap) => Object.fromEntries(Object.entries(headerMap || {}).map(([field, column]) => [column, field]));
+
+const MappingModal = ({ text, filename, inspection, failed, onApply, onClose }) => {
+  const [active, setActive] = useState(() => Math.max(0, inspection.sheets.findIndex((sheet) => sheet.included)));
+  const [remember, setRemember] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [config, setConfig] = useState(() => {
+    const initial = inspection.sheets.map((sheet) => ({
+      included: sheet.included,
+      headerAt: sheet.headerAt,
+      headerMap: { ...(sheet.headerMap || {}) },
+    }));
+    // A file that read nothing has every sheet excluded; start from its largest sheet instead.
+    if (!initial.some((item) => item.included) && initial.length) {
+      const largest = inspection.sheets.reduce((best, sheet, index) => (sheet.table.length > inspection.sheets[best].table.length ? index : best), 0);
+      initial[largest].included = true;
+    }
+    return initial;
+  });
+  const sheet = inspection.sheets[active];
+  const current = config[active];
+  const update = (patch) => setConfig((all) => all.map((item, index) => (index === active ? { ...item, ...patch } : item)));
+
+  const stats = config.map((item, index) => {
+    if (!item.included) return { lines: 0, total: 0 };
+    const { lines } = parseSheet(inspection.sheets[index].table, { headerAt: item.headerAt, headerMap: item.headerMap });
+    return { lines: lines.length, total: lines.reduce((sum, line) => sum + (Number(line.amount) || 0), 0) };
+  });
+  const totalLines = stats.reduce((sum, item) => sum + item.lines, 0);
+  const totalAmount = stats.reduce((sum, item) => sum + item.total, 0);
+  const valid = config.some((item) => item.included)
+    && config.every((item) => !item.included || (item.headerMap.work != null
+      && (item.headerMap.rate != null || item.headerMap.amount != null || item.headerMap.rateMaterial != null || item.headerMap.rateLabour != null)));
+
+  const preview = sheet.table.slice(0, 40);
+  const width = Math.min(12, Math.max(1, ...preview.map((row) => row.length)));
+  const byColumn = invert(current.headerMap);
+  const setColumn = (column, field) => {
+    const next = Object.fromEntries(Object.entries(current.headerMap).filter(([key, value]) => value !== column && key !== field));
+    if (field) next[field] = column;
+    // Setting columns on a sheet means the analyst wants it read.
+    update({ headerMap: next, included: true });
+  };
+  const setHeader = (row) => {
+    const at = Number(row);
+    update({ headerAt: at, headerMap: at >= 0 ? detectColumns(sheet.table[at]) : {}, included: true });
+  };
+
+  const apply = async () => {
+    setBusy(true);
+    const override = { sheets: {} };
+    inspection.sheets.forEach((item, index) => {
+      const choice = config[index];
+      override.sheets[item.name] = { include: choice.included, headerAt: choice.headerAt, headerMap: choice.headerMap };
+      if (remember && choice.included && choice.headerAt >= 0) saveLayout(headerSignature(item.table[choice.headerAt]), choice.headerMap);
+    });
+    try {
+      await onApply(override);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return createPortal(
+    <div className="map-overlay" role="dialog" aria-modal="true" aria-label={text.mapTitle}>
+      <div className="map-dialog">
+        <header className="map-head">
+          <div>
+            <h2>{text.mapTitle}</h2>
+            <p>{failed ? text.mapFailed : text.mapLead}</p>
+            <small className="map-file"><FileText size={13} /> {filename}</small>
+          </div>
+          <button type="button" className="map-close" aria-label={text.mapCancel} onClick={onClose}><X size={16} /></button>
+        </header>
+
+        {inspection.sheets.length > 1 ? (
+          <div className="map-tabs" role="tablist">
+            {inspection.sheets.map((item, index) => (
+              <button key={item.name} type="button" role="tab" aria-selected={index === active} className={`${index === active ? "on" : ""}${config[index].included ? " used" : ""}`} onClick={() => setActive(index)}>
+                {config[index].included ? <Check size={12} strokeWidth={3} /> : null}
+                {item.name}
+                <em>{stats[index].lines}</em>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="map-controls">
+          <label className="map-check">
+            <input type="checkbox" checked={current.included} onChange={(event) => update({ included: event.target.checked })} />
+            {text.mapInclude}
+          </label>
+          <label className="map-select">
+            <span>{text.mapHeader}</span>
+            <select value={current.headerAt} onChange={(event) => setHeader(event.target.value)}>
+              <option value={-1}>{text.mapNoHeader}</option>
+              {sheet.table.slice(0, 20).map((row, index) => (
+                <option key={index} value={index}>{text.mapRow(index + 1)}: {row.filter((cell) => String(cell).trim()).slice(0, 3).join(" | ").slice(0, 60)}</option>
+              ))}
+            </select>
+          </label>
+          <span className="map-live">{text.mapLive(stats[active].lines, money(stats[active].total))}</span>
+        </div>
+
+        <div className="map-table-wrap">
+          <table className="map-table">
+            <thead>
+              <tr>
+                <th className="map-rownum" />
+                {Array.from({ length: width }, (_, column) => (
+                  <th key={column}>
+                    <select value={byColumn[column] || ""} onChange={(event) => setColumn(column, event.target.value)} className={byColumn[column] ? "set" : ""}>
+                      <option value="">{text.mapFields[""]}</option>
+                      {MAP_FIELDS.map((field) => <option key={field} value={field}>{text.mapFields[field]}</option>)}
+                    </select>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {preview.map((row, index) => (
+                <tr key={index} className={index === current.headerAt ? "is-header" : index < current.headerAt ? "is-above" : ""}>
+                  <td className="map-rownum">{index + 1}</td>
+                  {Array.from({ length: width }, (_, column) => (
+                    <td key={column} className={byColumn[column] ? "mapped" : ""}>{previewCell(row[column])}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <footer className="map-foot">
+          <label className="map-check">
+            <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+            {text.mapRemember}
+          </label>
+          <span className="map-total">{text.mapLive(totalLines, money(totalAmount))}</span>
+          {!valid ? <span className="map-need">{text.mapNeed}</span> : null}
+          <button type="button" className="btn btn-ghost" onClick={onClose}>{text.mapCancel}</button>
+          <button type="button" className="btn btn-primary" disabled={!valid || busy} onClick={apply}>
+            {busy ? <span className="spinner" /> : <Check size={15} />} {text.mapApply}
+          </button>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
+};
+
 const BULK_MIN = 0.6;
 
 const FileProgress = ({ review, text, waiting, onBulk }) => {
@@ -327,6 +515,7 @@ const Review = ({ lang, review, setReview }) => {
   const [note, setNote] = useState(review.decision?.note || "");
   const [codes, setCodes] = useState({});
   const [focus, setFocus] = useState("all");
+  const [mapping, setMapping] = useState(null);
   const PAGE = 200;
   const [limit, setLimit] = useState(PAGE);
   const name = (line) => (lang === "az" ? line.name_az : line.name_en);
@@ -376,6 +565,35 @@ const Review = ({ lang, review, setReview }) => {
           }
         }}
       />
+
+      <ReadingCard
+        review={review}
+        text={text}
+        onAdjust={async () => {
+          const inspection = await inspectProject(review.id);
+          if (inspection) setMapping({ inspection });
+        }}
+      />
+      {mapping ? (
+        <MappingModal
+          text={text}
+          filename={lang === "az" ? review.title_az : review.title_en}
+          inspection={mapping.inspection}
+          onClose={() => setMapping(null)}
+          onApply={async (override) => {
+            try {
+              const data = await rereadProject(review.id, override);
+              if (data) {
+                setReview(data);
+                toast(text.remapped);
+              }
+              setMapping(null);
+            } catch (err) {
+              toast(err instanceof Error ? err.message : text.errGenericRead);
+            }
+          }}
+        />
+      ) : null}
 
       <section className="score">
         <div className="score-side">
@@ -590,6 +808,7 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
   const [dragOver, setDragOver] = useState(false);
   const [filter, setFilter] = useState("all");
   const [asking, setAsking] = useState("");
+  const [mapping, setMapping] = useState(null);
   const fileRef = useRef(null);
   const projects = review.projects || [];
   const uploads = projects.filter((item) => item.source === "upload").length;
@@ -607,8 +826,17 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
     try {
       await onUpload({ filename, bytes });
     } catch (err) {
-      setFileError(err instanceof Error ? err.message : "Could not read the file");
       setReading(false);
+      if (err?.code === "NO_LINES") {
+        try {
+          const inspection = await inspectBytes(filename, bytes);
+          setMapping({ filename, bytes, inspection });
+          return;
+        } catch {
+          // fall through to the message
+        }
+      }
+      setFileError(err instanceof Error ? err.message : "Could not read the file");
     }
   };
 
@@ -658,6 +886,27 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
           <Ledger3D pose="read" captions={copy[lang].readingSteps} />
         </div>,
         document.body,
+      ) : null}
+
+      {mapping ? (
+        <MappingModal
+          text={text}
+          filename={mapping.filename}
+          inspection={mapping.inspection}
+          failed
+          onClose={() => setMapping(null)}
+          onApply={async (override) => {
+            setReadingName(mapping.filename);
+            setReading(true);
+            try {
+              await onUpload({ filename: mapping.filename, bytes: mapping.bytes, override });
+              setMapping(null);
+            } catch (err) {
+              setReading(false);
+              toast(err instanceof Error ? err.message : text.errGenericRead);
+            }
+          }}
+        />
       ) : null}
 
       <section className="upload">

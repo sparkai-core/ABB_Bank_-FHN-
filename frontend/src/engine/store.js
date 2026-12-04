@@ -11,7 +11,7 @@ import {
 } from "./catalog.js";
 import { money, percent, rateParts } from "./pricing.js";
 import { scoreLines } from "./scoring.js";
-import { readFile } from "./extract.js";
+import { inspectFile, readFile } from "./extract.js";
 import { prefsVersion, readPrefs } from "./prefs.js";
 import { idbGet, idbSet } from "./idb.js";
 import { desnFor } from "./desn.js";
@@ -281,6 +281,8 @@ export const snapshot = (projectId = state.active) => {
     score: scored,
     decision: project.decision,
     scope: readPrefs().scopeOn === false ? [] : scopeMissing(project.lines),
+    reading: project.reading || null,
+    can_remap: Boolean(project.file?.bytes),
     norm_choices: listNorms().map((norm) => ({
       code: norm.code,
       name_az: norm.name_az,
@@ -471,9 +473,9 @@ export const extractedRows = () => state.order.flatMap((id) => {
   }));
 });
 
-export const uploadProject = async ({ filename, content, bytes }) => {
+export const uploadProject = async ({ filename, content, bytes, override = null }) => {
   const data = bytes || b64ToBytes(content);
-  const { rows, kind } = await readFile(filename, data);
+  const { rows, kind, report } = await readFile(filename, data, override);
   const built = rows.map((item, index) => {
     const exact = normByCode(item.code || "");
     const coded = Boolean(String(item.code || "").trim());
@@ -523,6 +525,9 @@ export const uploadProject = async ({ filename, content, bytes }) => {
     source: "upload",
     kind: kind || "file",
     lines: built,
+    // The original file and any manual column choices, so the analyst can re-read it later.
+    file: { bytes: data, override },
+    reading: report,
     decision: null,
     createdAt: existingId ? state.projects[existingId].createdAt : Date.now(),
   };
@@ -585,4 +590,19 @@ export const downloadBlob = (filename, text, type = "text/plain") => {
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+};
+
+// Mapping screen support: the sheets of a stored file, and re-reading it with manual column choices.
+export const inspectProject = async (projectId) => {
+  const project = state.projects[projectId];
+  if (!project?.file?.bytes) return null;
+  return inspectFile(project.title_en, project.file.bytes, project.file.override);
+};
+
+export const inspectBytes = (filename, bytes) => inspectFile(filename, bytes);
+
+export const rereadProject = async (projectId, override) => {
+  const project = state.projects[projectId];
+  if (!project?.file?.bytes) return null;
+  return uploadProject({ filename: project.title_en, bytes: project.file.bytes, override });
 };

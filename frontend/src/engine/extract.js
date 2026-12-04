@@ -44,7 +44,9 @@ const isTotalRow = (work) => TOTAL_PREFIXES.some((prefix) => key(work).startsWit
 
 // Estimate level additions written as rows: temporary buildings, contingency, winter works, VAT.
 // "Overhead" alone is real work (overhead cables, overhead crane); only overhead costs are a charge.
-const MARKUP = /^\s*(total\s+)?(temporary buildings|contingency|unforeseen|unaccounted|additional costs arising|winter|overheads\b|overhead costs|estimated profit|planned savings|vat\b|ədv|ndv|ндс|müvəqqəti bina|gözlənilməz)/i;
+const TOTAL_WORD = /\b(total|subtotal|cəmi|yekun|итого|всего)\b/i;
+const MULTIPLIER = /\bfor\s+(\d{1,4})\s*(houses?|units?|buildings?|blocks?|pcs|items?|evlər|ev|ədəd|шт|домов|зданий)\b/i;
+const MARKUP = /^\s*(total\s+)?(temporary buildings|contingenc|refundable amount|unforeseen|unaccounted|additional costs arising|winter|overheads\b|overhead costs|estimated profit|planned savings|vat\b|ədv|ndv|ндс|müvəqqəti bina|gözlənilməz)/i;
 
 // "1000 m3" -> 1000 x m3, so rates compare per base unit.
 const SCALED_UNIT = /^\s*(10|100|1000)\s*(m3|m³|m2|m²|m|t|ton|pcs|ədəd|шт)\b\s*(.*)$/i;
@@ -58,9 +60,12 @@ const partFromText = (work) => {
 
 const NORM_CODE = /\b\d{2}-\d{2}-\d{3}-\d{2}\b/;
 
+// Currency markers around a number ("5,00 AZN", "₼ 12", "100 manat") are not part of the value.
+const CURRENCY = /^(azn|₼|manat|man\.?|usd|\$|eur|€|руб\.?|rub)\s*|\s*(azn|₼|manat|man\.?|usd|\$|eur|€|руб\.?|rub)$/gi;
+
 const asNumber = (value) => {
-  const raw = String(value ?? "").trim();
-  if (/[a-zA-Zəöüğıİşç]/.test(raw)) return null;
+  const raw = String(value ?? "").trim().replace(CURRENCY, "").trim();
+  if (/[a-zA-Zəöüğıİşçа-яА-Я]/.test(raw)) return null;
   let text = raw.replace(/[\s\u00a0]/g, "");
   if (!text || /^[-.,()]+$/.test(text)) return null;
   const negative = text.startsWith("-") || (text.startsWith("(") && text.endsWith(")"));
@@ -296,25 +301,41 @@ const sheetRows = (xml, shared) => {
   return rows;
 };
 
-const xlsxRows = (files, markups) => {
+const xlsxSheets = (files) => {
   const shared = files["xl/sharedStrings.xml"] ? sharedStrings(decodeText(files["xl/sharedStrings.xml"])) : [];
-  const sheets = Object.keys(files)
+  const workbook = files["xl/workbook.xml"] ? decodeText(files["xl/workbook.xml"]) : "";
+  const rels = files["xl/_rels/workbook.xml.rels"] ? decodeText(files["xl/_rels/workbook.xml.rels"]) : "";
+  const targets = Object.fromEntries([...rels.matchAll(/<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"/g)]
+    .map((m) => [m[1], `xl/${m[2].replace(/^\/?xl\//, "")}`]));
+  const named = [...workbook.matchAll(/<sheet\b[^>]*\bname="([^"]+)"[^>]*\br:id="([^"]+)"/g)]
+    .map((m) => ({ name: unescapeXml(m[1]).trim(), file: targets[m[2]] }))
+    .filter((sheet) => sheet.file && files[sheet.file]);
+  const list = named.length ? named : Object.keys(files)
     .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
-    .sort((a, b) => Number(a.match(/(\d+)\.xml$/i)[1]) - Number(b.match(/(\d+)\.xml$/i)[1]));
-  if (!sheets.length) throw new Error("This Excel file has no sheet.");
-  const parsed = sheets.map((name) => {
+    .sort((a, b) => Number(a.match(/(\d+)\.xml$/i)[1]) - Number(b.match(/(\d+)\.xml$/i)[1]))
+    .map((file, index) => ({ name: `Sheet ${index + 1}`, file }));
+  if (!list.length) throw new Error("This Excel file has no sheet.");
+  return list.map((sheet) => ({ name: sheet.name, table: sheetRows(decodeText(files[sheet.file]), shared) }));
+};
+
+// Decides which sheets hold the estimate. Overrides from the mapping screen win.
+const pickSheets = (sheets, override) => {
+  const parsed = sheets.map((sheet) => {
     const sheetMarkups = [];
-    const lines = rowsFromTable(sheetRows(decodeText(files[name]), shared), sheetMarkups);
-    return { lines, sheetMarkups };
+    const forced = override?.sheets?.[sheet.name];
+    const lines = rowsFromTable(sheet.table, sheetMarkups, forced && forced.headerAt != null ? { headerAt: forced.headerAt, headerMap: forced.headerMap } : {});
+    return { name: sheet.name, lines, sheetMarkups, forced };
   });
   // Estimate sheets have a column header row; title or note sheets do not.
   const withHeader = parsed.filter((sheet) => sheet.lines.hasHeader && sheet.lines.length);
   const pool = withHeader.length ? withHeader : parsed;
   const largest = Math.max(0, ...pool.map((sheet) => sheet.lines.length));
   // A summary sheet repeats totals of the other sheets: few lines next to a much larger sheet.
-  const kept = pool.filter((sheet) => sheet.lines.length && !(sheet.lines.length < 20 && sheet.lines.length < largest * 0.1));
-  kept.forEach((sheet) => markups.push(...sheet.sheetMarkups));
-  return kept.flatMap((sheet) => sheet.lines);
+  const auto = new Set(pool.filter((sheet) => sheet.lines.length && !(sheet.lines.length < 20 && sheet.lines.length < largest * 0.1)).map((sheet) => sheet.name));
+  return parsed.map((sheet) => ({
+    ...sheet,
+    included: sheet.forced?.include != null ? Boolean(sheet.forced.include) : auto.has(sheet.name),
+  }));
 };
 
 
@@ -417,8 +438,24 @@ const htmlTable = (text) => {
 
 const looksLikeHtml = (text) => /^\s*(<!doctype|<html|<table|<\?xml)/i.test(text);
 
-const rowsFromTable = (table, markups = []) => {
-  if (!table.length) return [];
+// Remembered layouts: a header row's text identifies a contractor's template.
+const LAYOUT_KEY = "smeta.layouts.v1";
+export const headerSignature = (cells) => (cells || []).map((cell) => key(cell)).join("|");
+const readLayouts = () => {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(LAYOUT_KEY) || "{}");
+  } catch {
+    return {};
+  }
+};
+export const saveLayout = (signature, headerMap) => {
+  if (!signature || !globalThis.localStorage) return;
+  const all = readLayouts();
+  all[signature] = { headerMap, savedAt: Date.now() };
+  globalThis.localStorage.setItem(LAYOUT_KEY, JSON.stringify(all));
+};
+
+export const detectHeader = (table) => {
   let headerAt = -1;
   let best = 1;
   table.slice(0, 15).forEach((raw, index) => {
@@ -428,15 +465,38 @@ const rowsFromTable = (table, markups = []) => {
       headerAt = index;
     }
   });
+  return headerAt;
+};
+
+export const detectColumns = (headerCells) => {
   const headerMap = {};
-  let start = 0;
-  if (headerAt >= 0) {
-    table[headerAt].forEach((cell, column) => {
-      const field = fieldOf(cell);
-      if (field && headerMap[field] == null) headerMap[field] = column;
-    });
-    start = headerAt + 1;
+  (headerCells || []).forEach((cell, column) => {
+    const field = fieldOf(cell);
+    if (field && field !== "num" && headerMap[field] == null) headerMap[field] = column;
+  });
+  return headerMap;
+};
+
+// opts.headerAt and opts.headerMap force the layout (manual mapping); otherwise it is detected,
+// and a layout the analyst saved for the same header row is reused.
+const rowsFromTable = (table, markups = [], opts = {}) => {
+  const empty = Object.assign([], { hasHeader: false, headerAt: -1, headerMap: {}, signature: "", statedTotals: [], layoutSource: "auto" });
+  if (!table.length) return empty;
+  const headerAt = opts.headerAt != null ? opts.headerAt : detectHeader(table);
+  const signature = headerAt >= 0 ? headerSignature(table[headerAt]) : "";
+  let layoutSource = opts.headerMap ? "manual" : "auto";
+  let headerMap = opts.headerMap ? { ...opts.headerMap } : (headerAt >= 0 ? detectColumns(table[headerAt]) : {});
+  if (!opts.headerMap && signature) {
+    const saved = readLayouts()[signature];
+    if (saved?.headerMap) {
+      headerMap = { ...saved.headerMap };
+      layoutSource = "saved";
+    }
   }
+  const start = headerAt >= 0 ? headerAt + 1 : 0;
+  const statedTotals = [];
+  let blockFloor = 0;
+  let lastBlock = null;
   const rows = [];
   table.slice(start).forEach((raw) => {
     const cells = raw.map((cell) => String(cell ?? "").trim());
@@ -448,6 +508,7 @@ const rowsFromTable = (table, markups = []) => {
     let code = "";
     let splitPart = "";
     if (Object.keys(headerMap).length) {
+      // Columns are read from headerMap, which is detected, remembered or set by the analyst.
       work = headerMap.work != null ? (cells[headerMap.work] || "") : "";
       unit = headerMap.unit != null ? (cells[headerMap.unit] || "") : "";
       qty = headerMap.qty != null ? asNumber(cells[headerMap.qty]) : null;
@@ -487,7 +548,57 @@ const rowsFromTable = (table, markups = []) => {
       markups.push({ name: work, amount: amount ?? (rate != null ? rate * (qty ?? 1) : null) });
       return;
     }
-    if (isTotalRow(work) && (!unit || rate == null)) return;
+    // Subtotals and multiplied blocks are recognised by arithmetic, not by wording:
+    // a row with no unit whose amount equals the sum of the lines just above it is a subtotal, and
+    // "for 113 houses" equal to 113 times that block means the block priced one house.
+    if (!unit) {
+      const numbers = cells.map(asNumber).filter((n) => n != null && n > 0);
+      const value = numbers.length ? Math.max(...numbers) : null;
+      const times = String(work).match(MULTIPLIER);
+      const count = times ? Number(times[1]) : 1;
+      // A subtotal must match to the cent (allowing only floating point noise), so a block can never
+      // stop one small line early.
+      const close = (a, b) => Math.abs(a - b) <= Math.max(0.02 * count, Math.abs(b) * 1e-7);
+      const scale = (from, to) => {
+        for (let j = from; j < to; j += 1) {
+          rows[j].qty = Math.round(rows[j].qty * count * 1e6) / 1e6;
+          rows[j].amount = (Number(rows[j].amount) || 0) * count;
+          rows[j].unit_note = [rows[j].unit_note, `x${count}`].filter(Boolean).join(" ");
+        }
+      };
+      if (value != null) {
+        let block = null;
+        let acc = 0;
+        for (let i = rows.length - 1; i >= blockFloor; i -= 1) {
+          acc += Number(rows[i].amount) || 0;
+          const size = rows.length - i;
+          if (close(acc * count, value) && (count > 1 || size >= 2 || TOTAL_WORD.test(work))) {
+            block = { start: i, end: rows.length, sum: acc };
+            break;
+          }
+        }
+        if (block) {
+          if (count > 1) scale(block.start, block.end);
+          statedTotals.push({ label: work, value });
+          lastBlock = { ...block, scaled: count > 1 };
+          blockFloor = rows.length;
+          return;
+        }
+        // "for 113 houses" right after a "for 1 house" subtotal of the same block
+        if (count > 1 && lastBlock && !lastBlock.scaled && close(lastBlock.sum * count, value)) {
+          scale(lastBlock.start, lastBlock.end);
+          lastBlock.scaled = true;
+          statedTotals.push({ label: work, value });
+          return;
+        }
+      }
+    }
+    if ((isTotalRow(work) && (!unit || rate == null)) || (!unit && TOTAL_WORD.test(work))) {
+      const numbers = cells.map(asNumber).filter((n) => n != null && n > 0);
+      if (numbers.length) statedTotals.push({ label: work, value: Math.max(...numbers) });
+      blockFloor = rows.length;
+      return;
+    }
     if (qty == null) qty = 1;
     if (amount == null && rate != null) amount = rate * qty;
     if (rate == null && amount != null && qty) rate = Math.round((amount / qty) * 10000) / 10000;
@@ -504,8 +615,13 @@ const rowsFromTable = (table, markups = []) => {
     if (!code) code = (String(work).match(NORM_CODE) || [""])[0];
     rows.push({ name: work, unit, qty, rate, amount, code: code.trim(), part: partFromText(work) || splitPart, unit_note: unitNote });
   });
-  rows.hasHeader = headerAt >= 0;
-  return rows;
+  return Object.assign(rows, { hasHeader: headerAt >= 0, headerAt, headerMap, signature, statedTotals, layoutSource });
+};
+
+export const parseSheet = (table, opts = {}) => {
+  const markups = [];
+  const lines = rowsFromTable(table, markups, opts);
+  return { lines, markups };
 };
 
 const sniff = (bytes) => {
@@ -515,7 +631,8 @@ const sniff = (bytes) => {
   return "";
 };
 
-export const readFile = async (filename, bytes) => {
+// Reads a file into named tables, without deciding what is an estimate line.
+export const loadTables = async (filename, bytes) => {
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   if (!data.length) throw new Error("The file is empty.");
   if (data.length > 25 * 1024 * 1024) throw new Error("The file is larger than 25 MB. Split it or export only the estimate sheet.");
@@ -527,32 +644,105 @@ export const readFile = async (filename, bytes) => {
       throw new Error("This is an old Excel file. Save it as .xlsx and upload that.");
     }
   }
-  let table;
-  let rows = null;
-  const markups = [];
+  const one = (table) => [{ name: "Sheet 1", table: table || [] }];
+  let sheets;
   if (kindOf === "zip" || kind === "xlsx" || kind === "xlsm" || kind === "docx") {
-    const files = kindOf === "zip" || kind === "xlsx" || kind === "xlsm" || kind === "docx" ? await unzip(data) : null;
-    if (files?.["word/document.xml"]) table = docxFromFiles(files);
-    else if (files && Object.keys(files).some((name) => name.startsWith("xl/worksheets/"))) rows = xlsxRows(files, markups);
-    else if (kind === "docx") table = await docxTable(data);
-    else if (kind === "xlsx" || kind === "xlsm") rows = xlsxRows(await unzip(data), markups);
+    const files = await unzip(data);
+    if (files?.["word/document.xml"]) sheets = one(docxFromFiles(files));
+    else if (files && Object.keys(files).some((name) => name.startsWith("xl/worksheets/"))) sheets = xlsxSheets(files);
     else throw new Error("This Office file could not be opened.");
   } else if (kindOf === "pdf" || kind === "pdf") {
+    let table = null;
     try {
       const { pdfTable } = await import("./pdfTable.js");
       table = await pdfTable(data);
     } catch (err) {
       if (err instanceof Error && /password/i.test(err.message)) throw new Error("This PDF is password protected. Remove the password and upload it again.");
-      table = null;
     }
     if (!table || !rowsFromTable(table).length) table = parseCsv(await pdfText(data), true);
-  }
-  else if (kind === "csv" || kind === "txt" || kind === "xls" || kind === "") {
+    sheets = one(table);
+  } else if (kind === "csv" || kind === "txt" || kind === "xls" || kind === "") {
     const text = decodeText(data);
-    if (looksLikeHtml(text)) table = htmlTable(text);
-    else table = parseCsv(text, kind === "txt" || kind === "");
+    sheets = one(looksLikeHtml(text) ? htmlTable(text) : parseCsv(text, kind === "txt" || kind === ""));
   } else throw new Error("Use a CSV, Excel, PDF, Word, or text file.");
-  if (!rows) rows = rowsFromTable(table || [], markups);
-  if (!rows.length) throw new Error("No lines of work were found in this file.");
-  return { rows, markups, kind: kind || kindOf || "file" };
+  return { kind: kind || kindOf || "file", sheets };
+};
+
+const sum = (list) => list.reduce((total, item) => total + (Number(item.amount) || 0), 0);
+const VAT = /^\s*(total\s+)?(vat\b|ədv|ndv|ндс)/i;
+
+// Compares what was read with any total the file states. Never decides on its own; it informs the analyst.
+const checkTotals = (lines, markups, statedTotals) => {
+  const linesTotal = sum(lines);
+  const charges = sum(markups);
+  const nonVat = sum(markups.filter((m) => !VAT.test(m.name)));
+  const candidates = [linesTotal, linesTotal + nonVat, linesTotal + charges];
+  const close = (a, b) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.002);
+  const hit = statedTotals.find((total) => candidates.some((value) => close(value, total.value)));
+  return {
+    linesTotal,
+    charges,
+    status: !lines.length ? "none" : hit ? "match" : statedTotals.length ? "mismatch" : "unknown",
+    matched: hit || null,
+    largestStated: statedTotals.length ? Math.max(...statedTotals.map((t) => t.value)) : null,
+  };
+};
+
+export const readFile = async (filename, bytes, override = null) => {
+  const { kind, sheets } = await loadTables(filename, bytes);
+  const picked = pickSheets(sheets, override);
+  const kept = picked.filter((sheet) => sheet.included);
+  const rows = kept.flatMap((sheet) => sheet.lines);
+  const markups = kept.flatMap((sheet) => sheet.sheetMarkups);
+  const report = {
+    sheets: picked.map((sheet) => {
+      const check = checkTotals(sheet.lines, sheet.sheetMarkups, sheet.lines.statedTotals);
+      return {
+        name: sheet.name,
+        included: sheet.included,
+        lines: sheet.lines.length,
+        headerAt: sheet.lines.headerAt,
+        headerMap: sheet.lines.headerMap,
+        signature: sheet.lines.signature,
+        layoutSource: sheet.lines.layoutSource,
+        linesTotal: check.linesTotal,
+        charges: check.charges,
+        status: check.status,
+        matched: check.matched,
+        largestStated: check.largestStated,
+      };
+    }),
+  };
+  const used = report.sheets.filter((sheet) => sheet.included);
+  report.lines = rows.length;
+  report.linesTotal = sum(rows);
+  report.charges = sum(markups);
+  report.status = !used.length ? "none"
+    : used.some((sheet) => sheet.status === "mismatch") ? "mismatch"
+      : used.every((sheet) => sheet.status === "match") ? "match"
+        : used.some((sheet) => sheet.status === "match") ? "partial" : "unknown";
+  if (!rows.length) {
+    const err = new Error("No lines of work were found in this file.");
+    err.code = "NO_LINES";
+    throw err;
+  }
+  return { rows, markups, kind, report };
+};
+
+// For the column mapping screen: every sheet's table plus what was detected or chosen for it.
+export const inspectFile = async (filename, bytes, override = null) => {
+  const { kind, sheets } = await loadTables(filename, bytes);
+  const picked = pickSheets(sheets, override);
+  return {
+    kind,
+    sheets: sheets.map((sheet, index) => ({
+      name: sheet.name,
+      table: sheet.table,
+      included: picked[index].included,
+      headerAt: picked[index].lines.headerAt,
+      headerMap: picked[index].lines.headerMap,
+      signature: picked[index].lines.signature,
+      lines: picked[index].lines.length,
+    })),
+  };
 };
