@@ -750,3 +750,22 @@ export const signed = (value) => {
   if (number < 0) return `−${body}%`;
   return `${body}%`;
 };
+
+// Browsers format "az-AZ" dates inconsistently (Chrome prints "M12 4, Fri"), so Azerbaijani
+// dates are built from explicit month and weekday names.
+const AZ_MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avqust", "sentyabr", "oktyabr", "noyabr", "dekabr"];
+const AZ_DAYS = ["bazar", "bazar ertəsi", "çərşənbə axşamı", "çərşənbə", "cümə axşamı", "cümə", "şənbə"];
+const pad = (n) => String(n).padStart(2, "0");
+
+export const formatDate = (value, lang, { weekday = false, time = false } = {}) => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  if (lang === "az") {
+    const day = `${date.getDate()} ${AZ_MONTHS[date.getMonth()]}`;
+    const text = weekday ? `${day}, ${AZ_DAYS[date.getDay()]}` : `${day} ${date.getFullYear()}`;
+    return time ? `${text}, ${pad(date.getHours())}:${pad(date.getMinutes())}` : text;
+  }
+  const options = weekday ? { weekday: "long", day: "numeric", month: "long" } : { day: "numeric", month: "short", year: "numeric" };
+  const text = date.toLocaleDateString("en-GB", options);
+  return time ? `${text}, ${pad(date.getHours())}:${pad(date.getMinutes())}` : text;
+};

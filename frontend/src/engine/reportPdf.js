@@ -1,6 +1,6 @@
 import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
-import { copy, money, signed } from "../copy.js";
+import { copy, formatDate, money, signed } from "../copy.js";
 import { readPrefs } from "./prefs.js";
 
 const PAGE_WIDTH = 595.28;
@@ -140,12 +140,12 @@ export const buildReportPdf = async (review, lang, fontBytes) => {
   drawLines(wrapText(font, show(sentence), 10, contentWidth), 10, ink, 3);
   y -= 4;
   const decidedAt = review.decision?.at
-    ? new Date(review.decision.at).toLocaleString(lang === "az" ? "az-AZ" : "en-GB", { dateStyle: "medium", timeStyle: "short" })
+    ? formatDate(review.decision.at, lang, { time: true })
     : "";
   drawLines(wrapText(font, show(`${text.saved}: ${decision}${review.decision?.by ? `, ${review.decision.by}` : ""}${decidedAt ? `, ${decidedAt}` : ""}${note ? `. ${note}` : ""}`), 9, contentWidth), 9, muted, 2);
   reportLines.filter((item) => item.confirmed_by).forEach((item) => {
     const when = item.confirmed_at
-      ? new Date(item.confirmed_at).toLocaleString(lang === "az" ? "az-AZ" : "en-GB", { dateStyle: "medium", timeStyle: "short" })
+      ? formatDate(item.confirmed_at, lang, { time: true })
       : "";
     drawLines(wrapText(font, show(`${text.confirm}: ${item.code}, ${item.confirmed_by}${when ? `, ${when}` : ""}`), 8, contentWidth), 8, muted, 1);
   });

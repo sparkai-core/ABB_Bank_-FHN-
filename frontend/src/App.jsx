@@ -29,7 +29,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { copy, money, signed } from "./copy.js";
+import { copy, formatDate, money, signed } from "./copy.js";
 import { DEMO, currentUser, login, logout, renameUser, signup } from "./auth.js";
 import Ledger3D from "./Ledger3D.jsx";
 import { PRICE_BOOK, SAMPLES, importNormPrices, listNorms, referenceRate, resetAllNorms, scopeMissing } from "./engine/catalog.js";
@@ -988,7 +988,7 @@ const Review = ({ lang, review, setReview }) => {
             <p className="saved">
               <Check size={14} /> {text.decided[review.decision.choice] || review.decision.choice}
               {review.decision.by ? `, ${review.decision.by}` : ""}
-              {review.decision.at ? `, ${new Date(review.decision.at).toLocaleString(lang === "az" ? "az-AZ" : "en-GB", { dateStyle: "medium", timeStyle: "short" })}` : ""}
+              {review.decision.at ? `, ${formatDate(review.decision.at, lang, { time: true })}` : ""}
             </p>
           ) : null}
         </div>
@@ -1847,7 +1847,7 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
     <div className="page">
       <header className="page-head">
         <div>
-          <span className="eyebrow greet">{greeting(lang)}, {(currentUser()?.name || "").split(" ")[0]}. {new Date().toLocaleDateString(lang === "az" ? "az-AZ" : "en-GB", { weekday: "long", day: "numeric", month: "long" })}</span>
+          <span className="eyebrow greet">{greeting(lang)}, {(currentUser()?.name || "").split(" ")[0]}. {formatDate(new Date(), lang, { weekday: true })}</span>
           <h1>{text.deskTitle}</h1>
           <p>{text.deskLead(projects.length, waiting)}</p>
         </div>
