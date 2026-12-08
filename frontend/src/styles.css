@@ -2397,13 +2397,6 @@ body { font-feature-settings: "cv01", "cv11", "ss03"; }
   position: relative;
   overflow: hidden;
 }
-.desk-hero::after {
-  content: "";
-  position: absolute; right: -60px; top: -80px;
-  width: 320px; height: 320px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='%23b61d29' fill-opacity='.035'%3E%3Cpath d='M0 .5 15.5 16 0 31.5Z'/%3E%3Cpath d='M1.5 0h30l-15 15Z'/%3E%3Cpath d='M1.5 32h30l-15-15Z'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat;
-  pointer-events: none;
-}
 .desk-hero-copy { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .desk-hero-copy h1 { font-size: var(--t-display); font-weight: 700; }
 .desk-hero-copy p { color: var(--ink-2); font-size: var(--t-lg); }
@@ -2417,16 +2410,19 @@ body { font-feature-settings: "cv01", "cv11", "ss03"; }
   background: var(--surface);
   box-shadow: var(--shadow-card);
 }
-.desk-hero-money div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 13px 0; }
+/* Label and figure share one baseline; the currency sits inline; the gap's percentage sits under its figure. */
+.desk-hero-money div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 16px; padding: 14px 0; }
 .desk-hero-money div + div { border-top: 1px solid var(--line); }
 .desk-hero-money dt { color: var(--muted); font-size: var(--t-sm); font-weight: 600; }
 .desk-hero-money dd {
   margin: 0;
-  display: flex; flex-direction: column; align-items: flex-end;
+  justify-self: end;
+  white-space: nowrap;
   font-size: var(--t-lg); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink);
 }
-.desk-hero-money dd small { font-size: var(--t-micro); font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+.desk-hero-money dd small { margin-left: 5px; font-size: var(--t-micro); font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
 .desk-hero-money .gap dd { font-size: var(--t-title); }
+.money-note { grid-column: 2; justify-self: end; margin-top: 2px; font-size: var(--t-micro); font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
 .desk-hero-money dd.risk-red { color: var(--bad); }
 .desk-hero-money dd.risk-amber { color: var(--warn); }
 
@@ -2464,13 +2460,11 @@ body { font-feature-settings: "cv01", "cv11", "ss03"; }
 .next-open { color: var(--brand-solid); }
 
 :root[data-theme="dark"] .desk-hero { background: var(--surface-2); }
-:root[data-theme="dark"] .desk-hero::after { opacity: 0.6; filter: invert(1); }
 :root[data-theme="dark"] .kpi-tiles .kpi { box-shadow: var(--shadow-card); }
 :root[data-theme="dark"] .see-all, :root[data-theme="dark"] .link-btn, :root[data-theme="dark"] .next-open { color: var(--brand-text); }
 
 @media (max-width: 980px) {
   .desk-hero { grid-template-columns: 1fr; padding: 22px 20px 58px; }
-  .desk-hero::after { display: none; }
   .kpi-tiles { margin: -56px 0 0; grid-template-columns: 1fr 1fr; }
   .kpi-tiles .kpi:nth-child(even) { border-left: 0; }
   .nav > button.active::before { display: none; }

@@ -1870,9 +1870,8 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
           </div>
           <div className="gap">
             <dt>{text.difference}</dt>
-            <dd className={moneyGap < 0 ? "risk-red" : moneyGap > 0 ? "risk-amber" : ""}>
-              {gapText}<small>{reference ? `${signed(((contractor - reference) / reference) * 100)} ${text.vsReference}` : "AZN"}</small>
-            </dd>
+            <dd className={moneyGap < 0 ? "risk-red" : moneyGap > 0 ? "risk-amber" : ""}>{gapText}<small>AZN</small></dd>
+            {reference ? <span className="money-note">{signed(((contractor - reference) / reference) * 100)} {text.vsReference}</span> : null}
           </div>
         </dl>
       </section>
