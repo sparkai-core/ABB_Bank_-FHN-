@@ -31,7 +31,8 @@ import {
 } from "lucide-react";
 import { copy, formatDate, money, signed } from "./copy.js";
 import { DEMO, currentUser, login, logout, renameUser, signup } from "./auth.js";
-import Ledger3D from "./Ledger3D.jsx";
+import ProductPreview from "./ProductPreview.jsx";
+import SignInSplash from "./SignInSplash.jsx";
 import { PRICE_BOOK, SAMPLES, importNormPrices, listNorms, referenceRate, resetAllNorms, scopeMissing } from "./engine/catalog.js";
 import { SOURCES, WAGE_RATES } from "./engine/sources.js";
 import catalogue from "./engine/desn-catalogue.json";
@@ -131,7 +132,7 @@ const Loader = ({ lang }) => (
   <div className="loader">
     <div className="loader-stage">
       <Brand onDark hint={copy[lang].product} />
-      <Ledger3D pose="read" captions={copy[lang].readingSteps} />
+      <ProductPreview pose="read" lang={lang} captions={copy[lang].readingSteps} />
     </div>
   </div>
 );
@@ -147,14 +148,16 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
+  const [who, setWho] = useState("");
   const creating = mode === "signup";
   const text = copy[lang].auth;
 
   const finish = async (session) => {
+    setWho(session?.name || "");
     setAccepted(true);
     onEnter(session);
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!motion) await new Promise((resolve) => { window.setTimeout(resolve, 2200); });
+    if (!motion) await new Promise((resolve) => { window.setTimeout(resolve, 2600); });
     onDone();
   };
 
@@ -177,19 +180,23 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
     <div className={`login${accepted ? " is-open" : ""}`}>
       <div className="login-shell">
         <section className={`login-art${accepted ? " is-open" : ""}`}>
-          <Brand onDark hint={copy[lang].product} />
-          {accepted ? null : (
-            <div className="login-pitch">
-              <h1>{copy[lang].loginHead}</h1>
-              <ul>
-                {copy[lang].principles.map((item) => (
-                  <li key={item}><span><Check size={12} strokeWidth={3} /></span>{item}</li>
-                ))}
-              </ul>
-            </div>
+          {accepted ? (
+            <SignInSplash hello={greeting(lang)} name={(who || "").split(" ")[0]} sub={copy[lang].preparing} />
+          ) : (
+            <>
+              <Brand onDark hint={copy[lang].product} />
+              <div className="login-pitch">
+                <h1>{copy[lang].loginHead}</h1>
+                <ul>
+                  {copy[lang].principles.map((item) => (
+                    <li key={item}><span><Check size={12} strokeWidth={3} /></span>{item}</li>
+                  ))}
+                </ul>
+              </div>
+              <ProductPreview lang={lang} captions={copy[lang].scene} />
+              <p className="login-art-foot">{copy[lang].independent}</p>
+            </>
           )}
-          <Ledger3D captions={copy[lang].scene} pose={accepted ? "open" : "idle"} success={text.opened} />
-          {accepted ? null : <p className="login-art-foot">{copy[lang].independent}</p>}
         </section>
         <section className="login-form">
           <div key={mode} className="auth-panel">
@@ -1112,7 +1119,7 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
         <div className="read-stage" role="status">
           <Brand onDark hint={copy[lang].product} />
           {readingName ? <p className="read-name"><FileText size={14} /> {readingName}</p> : null}
-          <Ledger3D pose="read" captions={copy[lang].readingSteps} />
+          <ProductPreview pose="read" lang={lang} captions={copy[lang].readingSteps} />
         </div>,
         document.body,
       ) : null}
@@ -1591,7 +1598,7 @@ const DatabasePage = ({ lang, onChange }) => {
           <span className="meta">{rows.length} {text.lines}, {PRICE_BOOK}</span>
         </div>
         <div className="mix-legend">
-          <span><i style={{ background: "var(--brand)" }} />{text.wage}</span>
+          <span><i style={{ background: "var(--over)" }} />{text.wage}</span>
           <span><i style={{ background: "var(--ref-fill)" }} />{text.machine}</span>
           <span><i style={{ background: "var(--ok)" }} />{text.material}</span>
         </div>
@@ -1802,7 +1809,7 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
   const unmatched = rows.filter((line) => line.match === "needs_review" && !line.coded && Number(line.confidence) < 0.5).length;
   const issues = [
     { key: "under", label: text.issues.under, value: included.filter((line) => line.flag === "under").length, color: "var(--bad)" },
-    { key: "over", label: text.issues.over, value: included.filter((line) => line.flag === "over").length, color: "var(--brand)" },
+    { key: "over", label: text.issues.over, value: included.filter((line) => line.flag === "over").length, color: "var(--over)" },
     { key: "close", label: text.issues.close, value: included.filter((line) => line.flag === "close").length, color: "var(--ok)" },
     { key: "arithmetic", label: text.issues.arithmetic, value: included.filter((line) => line.flag === "arithmetic").length, color: "var(--violet)" },
     { key: "unit", label: text.issues.unit, value: rows.filter((line) => line.flag === "unit").length, color: "var(--warn-fill)" },
@@ -1844,17 +1851,32 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
   ];
 
   return (
-    <div className="page">
-      <header className="page-head">
-        <div>
+    <div className="page desk">
+      <section className="desk-hero">
+        <div className="desk-hero-copy">
           <span className="eyebrow greet">{greeting(lang)}, {(currentUser()?.name || "").split(" ")[0]}. {formatDate(new Date(), lang, { weekday: true })}</span>
           <h1>{text.deskTitle}</h1>
           <p>{text.deskLead(projects.length, waiting)}</p>
+          <button type="button" className="btn btn-primary btn-hero" onClick={() => onGo("projects")}><Upload size={17} /> {text.upload}</button>
         </div>
-      </header>
-      <Journey text={text} projects={projects} rows={rows} onGo={onGo} />
-      <NextUp text={text} lang={lang} projects={projects} onOpen={onOpen} onGo={onGo} />
-      <section className="kpis">
+        <dl className="desk-hero-money">
+          <div>
+            <dt>{text.contractor}</dt>
+            <dd>{money(contractor)}<small>AZN</small></dd>
+          </div>
+          <div>
+            <dt>{text.reference}</dt>
+            <dd>{money(reference)}<small>AZN</small></dd>
+          </div>
+          <div className="gap">
+            <dt>{text.difference}</dt>
+            <dd className={moneyGap < 0 ? "risk-red" : moneyGap > 0 ? "risk-amber" : ""}>
+              {gapText}<small>{reference ? `${signed(((contractor - reference) / reference) * 100)} ${text.vsReference}` : "AZN"}</small>
+            </dd>
+          </div>
+        </dl>
+      </section>
+      <section className="kpis kpi-tiles">
         {["red", "amber", "green"].map((light) => (
           <div className="kpi" key={light}>
             <div className="kpi-label"><CodeMark light={light} text={text} /> {text.lightNote[light]}</div>
@@ -1863,13 +1885,13 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
           </div>
         ))}
         <div className="kpi">
-          <div className="kpi-label">{text.difference}</div>
-          <strong className={`kpi-value ${moneyGap < 0 ? "risk-red" : moneyGap > 0 ? "risk-amber" : ""}`}>
-            {gapText}<small>AZN</small>
-          </strong>
-          <span className="kpi-note">{reference ? signed(((contractor - reference) / reference) * 100) : ""} {text.vsReference}</span>
+          <div className="kpi-label"><span className="code-mark wait">!</span> {text.focusWait}</div>
+          <strong className="kpi-value">{waiting}</strong>
+          <span className="kpi-note">{text.kpiWaitNote}</span>
         </div>
       </section>
+      <Journey text={text} projects={projects} rows={rows} onGo={onGo} />
+      <NextUp text={text} lang={lang} projects={projects} onOpen={onOpen} onGo={onGo} />
       <div className="chart-row">
         <section className="chart-card">
           <div className="chart-head">
@@ -1935,7 +1957,7 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
             <span>{gapText}</span>
           </div>
           <div className="legend">
-            <span><i style={{ background: "var(--brand)" }} />{text.contractor}</span>
+            <span><i style={{ background: "var(--bid-fill)" }} />{text.contractor}</span>
             <span><i style={{ background: "var(--ref-fill)" }} />{text.reference}</span>
           </div>
           <div className="bar-list">
@@ -2027,7 +2049,7 @@ const NextUp = ({ text, lang, projects, onOpen, onGo }) => {
     <section className="chart-card next-up">
       <div className="chart-head">
         <h2>{text.nextUp}</h2>
-        <button type="button" className="btn btn-primary" onClick={() => onGo("projects")}><Upload size={15} /> {text.upload}</button>
+        <button type="button" className="link-btn see-all" onClick={() => onGo("projects")}>{text.allFiles} <ArrowRight size={15} /></button>
       </div>
       {open.length ? (
         <ul className="next-list">

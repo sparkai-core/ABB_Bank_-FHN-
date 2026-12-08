@@ -63,8 +63,12 @@ const NORM_CODE = /\b\d{2}-\d{2}-\d{3}-\d{2}\b/;
 // Currency markers around a number ("5,00 AZN", "₼ 12", "100 manat") are not part of the value.
 const CURRENCY = /^(azn|₼|manat|man\.?|usd|\$|eur|€|руб\.?|rub)\s*|\s*(azn|₼|manat|man\.?|usd|\$|eur|€|руб\.?|rub)$/gi;
 
+const SCIENTIFIC = /^[-+]?(\d+\.?\d*|\.\d+)e[-+]?\d+$/i;
+
 const asNumber = (value) => {
   const raw = String(value ?? "").trim().replace(CURRENCY, "").trim();
+  // Excel writes some cell values as 1.2500000000000001E-2 or 1E+21.
+  if (SCIENTIFIC.test(raw)) return Number(raw);
   if (/[a-zA-Zəöüğıİşçа-яА-Я]/.test(raw)) return null;
   let text = raw.replace(/[\s\u00a0]/g, "");
   if (!text || /^[-.,()]+$/.test(text)) return null;
@@ -117,9 +121,11 @@ const decodeText = (bytes) => {
 const unescapeXml = (value) => String(value)
   .replace(/&lt;/g, "<")
   .replace(/&gt;/g, ">")
-  .replace(/&amp;/g, "&")
   .replace(/&quot;/g, '"')
-  .replace(/&#39;/g, "'");
+  .replace(/&apos;/g, "'")
+  .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+  .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+  .replace(/&amp;/g, "&");
 
 const parseCsv = (text, preferPlain = false) => {
   const sample = text.slice(0, 4000);
@@ -307,15 +313,20 @@ const xlsxSheets = (files) => {
   const rels = files["xl/_rels/workbook.xml.rels"] ? decodeText(files["xl/_rels/workbook.xml.rels"]) : "";
   const targets = Object.fromEntries([...rels.matchAll(/<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"/g)]
     .map((m) => [m[1], `xl/${m[2].replace(/^\/?xl\//, "")}`]));
-  const named = [...workbook.matchAll(/<sheet\b[^>]*\bname="([^"]+)"[^>]*\br:id="([^"]+)"/g)]
-    .map((m) => ({ name: unescapeXml(m[1]).trim(), file: targets[m[2]] }))
-    .filter((sheet) => sheet.file && files[sheet.file]);
+  const attr = (tag, name) => (tag.match(new RegExp(`\\b${name}="([^"]*)"`)) || [])[1];
+  const named = [...workbook.matchAll(/<sheet\b[^>]*>/g)]
+    .map(([tag]) => ({
+      name: unescapeXml(attr(tag, "name") || "").trim(),
+      file: targets[attr(tag, "r:id")],
+      hidden: /hidden/i.test(attr(tag, "state") || ""),
+    }))
+    .filter((sheet) => sheet.name && sheet.file && files[sheet.file]);
   const list = named.length ? named : Object.keys(files)
     .filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name))
     .sort((a, b) => Number(a.match(/(\d+)\.xml$/i)[1]) - Number(b.match(/(\d+)\.xml$/i)[1]))
-    .map((file, index) => ({ name: `Sheet ${index + 1}`, file }));
+    .map((file, index) => ({ name: `Sheet ${index + 1}`, file, hidden: false }));
   if (!list.length) throw new Error("This Excel file has no sheet.");
-  return list.map((sheet) => ({ name: sheet.name, table: sheetRows(decodeText(files[sheet.file]), shared) }));
+  return list.map((sheet) => ({ name: sheet.name, hidden: sheet.hidden, table: sheetRows(decodeText(files[sheet.file]), shared) }));
 };
 
 // Decides which sheets hold the estimate. Overrides from the mapping screen win.
@@ -327,8 +338,11 @@ const pickSheets = (sheets, override) => {
     return { name: sheet.name, lines, sheetMarkups, forced };
   });
   // Estimate sheets have a column header row; title or note sheets do not.
-  const withHeader = parsed.filter((sheet) => sheet.lines.hasHeader && sheet.lines.length);
-  const pool = withHeader.length ? withHeader : parsed;
+  // Hidden sheets usually hold old versions or working copies, so they start excluded.
+  const visible = parsed.filter((sheet, index) => !sheets[index].hidden);
+  const candidates = visible.some((sheet) => sheet.lines.length) ? visible : parsed;
+  const withHeader = candidates.filter((sheet) => sheet.lines.hasHeader && sheet.lines.length);
+  const pool = withHeader.length ? withHeader : candidates;
   const largest = Math.max(0, ...pool.map((sheet) => sheet.lines.length));
   // A summary sheet repeats totals of the other sheets: few lines next to a much larger sheet.
   const auto = new Set(pool.filter((sheet) => sheet.lines.length && !(sheet.lines.length < 20 && sheet.lines.length < largest * 0.1)).map((sheet) => sheet.name));
@@ -638,19 +652,27 @@ export const loadTables = async (filename, bytes) => {
   if (data.length > 25 * 1024 * 1024) throw new Error("The file is larger than 25 MB. Split it or export only the estimate sheet.");
   const kind = filename.includes(".") ? filename.toLowerCase().split(".").pop() : "";
   const kindOf = sniff(data);
-  if (kindOf === "ole" || kind === "xls") {
-    const text = decodeText(data.slice(0, 400));
-    if (!looksLikeHtml(text) && kindOf === "ole") {
-      throw new Error("This is an old Excel file. Save it as .xlsx and upload that.");
+  if (kindOf === "ole") {
+    // Password protected .xlsx and .docx files are wrapped in an OLE container with an EncryptedPackage stream.
+    if (findBytes(data, "E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e") >= 0) {
+      throw new Error("This file is password protected. Remove the password and upload it again.");
     }
+    if (kind === "doc") throw new Error("This is an old Word file. Save it as .docx and upload that.");
+    throw new Error("This is an old Excel file. Save it as .xlsx and upload that.");
   }
   const one = (table) => [{ name: "Sheet 1", table: table || [] }];
   let sheets;
   if (kindOf === "zip" || kind === "xlsx" || kind === "xlsm" || kind === "docx") {
     const files = await unzip(data);
+    const names = Object.keys(files || {});
     if (files?.["word/document.xml"]) sheets = one(docxFromFiles(files));
-    else if (files && Object.keys(files).some((name) => name.startsWith("xl/worksheets/"))) sheets = xlsxSheets(files);
-    else throw new Error("This Office file could not be opened.");
+    else if (files?.["xl/workbook.bin"]) throw new Error("This is a binary Excel file (.xlsb). Save it as .xlsx and upload that.");
+    else if (names.some((name) => /^xl\/worksheets\/[^/]+\.xml$/i.test(name))) sheets = xlsxSheets(files);
+    else if (files?.mimetype && /opendocument/.test(decodeText(files.mimetype))) {
+      throw new Error("This is an OpenDocument file. Save it as .xlsx or .docx and upload that.");
+    } else if (kind === "zip" || !files?.["[Content_Types].xml"]) {
+      throw new Error("This is a ZIP archive. Extract the estimate from it and upload that file.");
+    } else throw new Error("This Office file could not be opened.");
   } else if (kindOf === "pdf" || kind === "pdf") {
     let table = null;
     try {
@@ -737,6 +759,7 @@ export const inspectFile = async (filename, bytes, override = null) => {
     kind,
     sheets: sheets.map((sheet, index) => ({
       name: sheet.name,
+      hidden: Boolean(sheet.hidden),
       table: sheet.table,
       included: picked[index].included,
       headerAt: picked[index].lines.headerAt,
