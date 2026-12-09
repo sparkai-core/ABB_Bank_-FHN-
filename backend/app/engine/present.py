@@ -5,15 +5,24 @@ from decimal import Decimal
 from app.engine.pricing import D, money, percent, rate_parts
 
 _UNIT_KEY = {
-    "m3": "m3", "m\u00b3": "m3", "\u043c3": "m3", "\u043c\u00b3": "m3",
-    "m2": "m2", "m\u00b2": "m2", "\u043c\u00b2": "m2",
-    "m": "m", "pcs": "pcs", "pc": "pcs", "\u0259d": "pcs", "ed": "pcs", "\u0448\u0442": "pcs",
+    "m3": "m3", "m2": "m2", "m": "m",
+    "kubm": "m3", "kvm": "m2", "pm": "m", "lm": "m",
+    "pcs": "pcs", "pc": "pcs", "ed": "pcs", "sht": "pcs", "ea": "pcs", "each": "pcs",
     "t": "t", "ton": "t", "kg": "kg",
 }
 
 
 def _unit_key(unit: str) -> str:
-    text = str(unit or "").lower().replace(" ", "").replace(".", "")
+    text = str(unit or "").strip().lower().replace(" ", "").replace(".", "")
+    text = (
+        text.replace("\u00b2", "2")
+        .replace("\u00b3", "3")
+        .replace("\u043c", "m")
+        .replace("\u0448\u0442", "sht")
+        .replace("\u0259d", "ed")
+        .replace("\u043a\u0432", "kv")
+        .replace("\u043a\u0443\u0431", "kub")
+    )
     return _UNIT_KEY.get(text, text)
 
 

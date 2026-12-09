@@ -466,18 +466,18 @@ const EDITABLE = ["labor", "machinist", "machine", "material"];
 
 const UNIT_KEY = {
   m3: "m3",
-  "m³": "m3",
-  "м3": "m3",
-  "м³": "m3",
   m2: "m2",
-  "m²": "m2",
-  "м²": "m2",
   m: "m",
+  kubm: "m3",
+  kvm: "m2",
+  pm: "m",
+  lm: "m",
   pcs: "pcs",
   pc: "pcs",
-  əd: "pcs",
   ed: "pcs",
-  шт: "pcs",
+  sht: "pcs",
+  ea: "pcs",
+  each: "pcs",
   t: "t",
   ton: "t",
   kg: "kg",
@@ -485,7 +485,16 @@ const UNIT_KEY = {
 
 export const sameUnit = (left, right) => {
   const key = (unit) => {
-    const text = String(unit || "").toLowerCase().replace(/[\s.]+/g, "");
+    const text = String(unit || "")
+      .toLowerCase()
+      .replace(/[\s.]+/g, "")
+      .replace(/²/g, "2")
+      .replace(/³/g, "3")
+      .replace(/м/g, "m")
+      .replace(/шт/g, "sht")
+      .replace(/əd/g, "ed")
+      .replace(/кв/g, "kv")
+      .replace(/куб/g, "kub");
     return UNIT_KEY[text] || text;
   };
   if (!String(left || "").trim() || !String(right || "").trim()) return true;
