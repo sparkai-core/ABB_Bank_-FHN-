@@ -1,0 +1,244 @@
+"""Direct Postgres access when DATABASE_URL is set and no service-role key is configured.
+
+The API still checks roles in Python. The connection is the database owner, so RLS is bypassed
+the same way the service-role key would.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
+
+from psycopg.types.json import Json
+
+from app.config import get_settings
+
+_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
+_TABLES = {
+    "profiles",
+    "estimates",
+    "estimate_lines",
+    "reference_prices",
+    "audit_logs",
+    "app_settings",
+    "files",
+    "file_blobs",
+}
+_JSON_COLS = {"decision", "reading", "detail", "value", "user_metadata", "raw_user_meta_data", "raw_app_meta_data", "identity_data"}
+
+
+def _ident(name: str) -> str:
+    if not _IDENT.match(name or ""):
+        raise ValueError(f"Invalid identifier: {name}")
+    return name
+
+
+def _adapt(column: str, value):
+    if isinstance(value, str) and value == "now()":
+        return None, "now()"
+    if column in _JSON_COLS and isinstance(value, (dict, list)):
+        return Json(value), "%s"
+    return value, "%s"
+
+
+def _clean(value):
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, memoryview):
+        return bytes(value)
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(v) for v in value]
+    return value
+
+
+def _rows(cur) -> list[dict]:
+    return [{k: _clean(v) for k, v in row.items()} for row in cur.fetchall()]
+
+
+def connect():
+    import psycopg
+    from psycopg.rows import dict_row
+
+    return psycopg.connect(get_settings().database_url, row_factory=dict_row, connect_timeout=15)
+
+
+def _where(filters: dict) -> tuple[str, list]:
+    clauses = []
+    args = []
+    for key, raw in filters.items():
+        if key in {"select", "order", "limit"}:
+            continue
+        text = str(raw)
+        if not text.startswith("eq."):
+            raise ValueError(f"Unsupported filter {key}")
+        value: object = text[3:]
+        if value == "true":
+            value = True
+        elif value == "false":
+            value = False
+        clauses.append(f"{_ident(key)} = %s")
+        args.append(value)
+    return (" where " + " and ".join(clauses)) if clauses else "", args
+
+
+def select(table: str, params: dict | None = None) -> list[dict]:
+    params = dict(params or {})
+    cols = params.get("select") or "*"
+    if cols != "*":
+        cols = ", ".join(_ident(part.strip()) for part in cols.split(",") if part.strip())
+    sql = f"select {cols} from public.{_ident(table)}"
+    where, args = _where(params)
+    sql += where
+    order = params.get("order")
+    if order:
+        parts = str(order).split(".")
+        column = _ident(parts[0])
+        direction = "desc" if len(parts) > 1 and parts[1].lower() == "desc" else "asc"
+        sql += f" order by {column} {direction}"
+    if params.get("limit"):
+        sql += " limit %s"
+        args.append(int(params["limit"]))
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return _rows(cur)
+
+
+def insert(table: str, rows: dict | list, returning: bool = True) -> list[dict]:
+    payload = rows if isinstance(rows, list) else [rows]
+    if not payload:
+        return []
+    table_name = _ident(table)
+    columns = [_ident(col) for col in payload[0].keys()]
+    values_sql = []
+    args = []
+    for row in payload:
+        placeholders = []
+        for col in columns:
+            adapted, token = _adapt(col, row.get(col))
+            placeholders.append(token)
+            if token == "%s":
+                args.append(adapted)
+        values_sql.append("(" + ", ".join(placeholders) + ")")
+    sql = f"insert into public.{table_name} ({', '.join(columns)}) values {', '.join(values_sql)}"
+    if returning:
+        sql += " returning *"
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            out = _rows(cur) if returning else []
+        conn.commit()
+    return out
+
+
+def update(table: str, filters: dict, patch: dict, returning: bool = True) -> list[dict]:
+    sets = []
+    args = []
+    for col, value in patch.items():
+        adapted, token = _adapt(col, value)
+        sets.append(f"{_ident(col)} = {token}")
+        if token == "%s":
+            args.append(adapted)
+    where, where_args = _where(filters)
+    sql = f"update public.{_ident(table)} set {', '.join(sets)}{where}"
+    if returning:
+        sql += " returning *"
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, args + where_args)
+            out = _rows(cur) if returning else []
+        conn.commit()
+    return out
+
+
+def delete(table: str, filters: dict) -> None:
+    where, args = _where(filters)
+    if not where:
+        raise ValueError("Refusing to delete without a filter")
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"delete from public.{_ident(table)}{where}", args)
+        conn.commit()
+
+
+def save_blob(path: str, data: bytes, content_type: str) -> str:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                insert into public.file_blobs (path, content, content_type)
+                values (%s, %s, %s)
+                on conflict (path) do update set content = excluded.content, content_type = excluded.content_type
+                """,
+                (path, data, content_type or "application/octet-stream"),
+            )
+        conn.commit()
+    return path
+
+
+def load_blob(path: str) -> bytes:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("select content from public.file_blobs where path = %s", (path,))
+            row = cur.fetchone()
+    if not row:
+        raise FileNotFoundError(path)
+    content = row["content"]
+    return bytes(content) if not isinstance(content, bytes) else content
+
+
+def set_password(user_id: str, password: str) -> None:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "update auth.users set encrypted_password = crypt(%s, gen_salt('bf')), updated_at = now() where id = %s",
+                (password, user_id),
+            )
+        conn.commit()
+
+
+def create_auth_user(email: str, password: str, metadata: dict | None = None) -> dict:
+    meta = metadata or {}
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("select id from auth.users where lower(email) = lower(%s)", (email,))
+            existing = cur.fetchone()
+            if existing:
+                raise ValueError("exists")
+            cur.execute(
+                """
+                insert into auth.users (
+                  instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                  raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                  confirmation_token, recovery_token, email_change_token_new, email_change
+                ) values (
+                  '00000000-0000-0000-0000-000000000000', gen_random_uuid(), 'authenticated', 'authenticated',
+                  %s, crypt(%s, gen_salt('bf')), now(),
+                  '{"provider":"email","providers":["email"]}'::jsonb, %s::jsonb, now(), now(),
+                  '', '', '', ''
+                )
+                returning id, email
+                """,
+                (email, password, Json(meta)),
+            )
+            user = cur.fetchone()
+            cur.execute(
+                """
+                insert into auth.identities (
+                  id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+                ) values (
+                  gen_random_uuid(), %s, %s::jsonb, 'email', %s, now(), now(), now()
+                )
+                """,
+                (user["id"], Json({"sub": str(user["id"]), "email": email}), str(user["id"])),
+            )
+        conn.commit()
+    return {"id": str(user["id"]), "email": user["email"]}

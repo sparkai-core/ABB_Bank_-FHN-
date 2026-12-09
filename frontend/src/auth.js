@@ -1,19 +1,21 @@
-// Accounts live only in this browser. This keeps the pilot offline and private;
-// production sign in should move to the client's own identity provider.
-const USERS = "smeta.users";
+// Auth via Supabase. Falls back to the old local demo only when env is missing.
+import { api, apiConfigured } from "./api/client.js";
+import { supabase, supabaseConfigured } from "./api/supabase.js";
+
 const SESSION = "smeta.session";
+const USERS = "smeta.users";
 
 export const DEMO = {
-  name: "Leyla Mammadova",
-  email: "leyla@example.com",
-  password: "estimate1",
+  name: "Kapital Admin",
+  email: "admin@kapitalbank.az",
+  password: "Admin123!",
 };
 
-const readUsers = () => {
+const localRead = () => {
   try {
-    return JSON.parse(localStorage.getItem(USERS) || "[]");
+    return JSON.parse(sessionStorage.getItem(SESSION) || "null");
   } catch {
-    return [];
+    return null;
   }
 };
 
@@ -23,56 +25,96 @@ const digest = async (text) => {
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 };
 
-const ensureDemo = async () => {
-  const list = readUsers().filter((user) => user.email !== DEMO.email);
-  const hash = await digest(DEMO.password);
-  localStorage.setItem(USERS, JSON.stringify([...list, { name: DEMO.name, email: DEMO.email, hash }]));
-};
+export const currentUser = () => localRead();
 
-const ready = ensureDemo();
-
-export const currentUser = () => {
+export const fetchProfile = async () => {
+  if (!apiConfigured || !supabaseConfigured) return localRead();
   try {
-    return JSON.parse(sessionStorage.getItem(SESSION) || "null");
+    const me = await api.get("/api/users/me");
+    const session = {
+      id: me.id,
+      name: me.name,
+      email: me.email,
+      role: me.role,
+      must_reset: me.must_reset,
+    };
+    sessionStorage.setItem(SESSION, JSON.stringify(session));
+    return session;
   } catch {
-    return null;
+    return localRead();
   }
 };
 
-export const signup = async ({ name, email, password }) => {
-  await ready;
-  const cleanEmail = email.trim().toLowerCase();
-  const list = readUsers();
-  if (list.some((user) => user.email === cleanEmail)) throw new Error("exists");
-  const user = { name: name.trim(), email: cleanEmail, hash: await digest(password) };
-  localStorage.setItem(USERS, JSON.stringify([...list, user]));
-  const session = { name: user.name, email: user.email };
-  sessionStorage.setItem(SESSION, JSON.stringify(session));
-  return session;
+export const restoreSession = async () => {
+  if (!supabaseConfigured || !supabase) return localRead();
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) {
+    sessionStorage.removeItem(SESSION);
+    return null;
+  }
+  return fetchProfile();
 };
 
 export const login = async ({ email, password }) => {
-  await ready;
   const cleanEmail = String(email || "").trim().toLowerCase();
-  const known = readUsers().find((item) => item.email === cleanEmail);
+  if (supabaseConfigured && supabase) {
+    const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password });
+    if (error) throw new Error("mismatch");
+    const session = {
+      id: data.user.id,
+      name: data.user.user_metadata?.name || cleanEmail,
+      email: cleanEmail,
+      role: "analyst",
+      must_reset: false,
+    };
+    sessionStorage.setItem(SESSION, JSON.stringify(session));
+    const profile = await fetchProfile();
+    return profile || session;
+  }
+
+  const list = JSON.parse(localStorage.getItem(USERS) || "[]");
+  const known = list.find((item) => item.email === cleanEmail);
   if (!known) throw new Error("mismatch");
   const hash = await digest(String(password || ""));
-  const legacy = known.password != null && known.password === password;
-  if (known.hash !== hash && !legacy) throw new Error("mismatch");
-  const session = { name: known.name || cleanEmail, email: cleanEmail };
+  if (known.hash !== hash && known.password !== password) throw new Error("mismatch");
+  const session = { name: known.name || cleanEmail, email: cleanEmail, role: known.role || "analyst", must_reset: false };
   sessionStorage.setItem(SESSION, JSON.stringify(session));
   return session;
 };
 
-export const logout = () => sessionStorage.removeItem(SESSION);
+export const signup = async () => {
+  throw new Error("disabled");
+};
 
-export const renameUser = (name) => {
+export const logout = async () => {
+  sessionStorage.removeItem(SESSION);
+  if (supabase) await supabase.auth.signOut();
+};
+
+export const renameUser = async (name) => {
   const session = currentUser();
   const nextName = String(name || "").trim();
   if (!session || !nextName) return session;
+  if (apiConfigured) {
+    try { await api.patch("/api/users/me", { name: nextName }); } catch { /* keep local */ }
+  }
   const next = { ...session, name: nextName };
   sessionStorage.setItem(SESSION, JSON.stringify(next));
-  const list = readUsers().map((user) => (user.email === session.email ? { ...user, name: nextName } : user));
-  localStorage.setItem(USERS, JSON.stringify(list));
   return next;
 };
+
+/** First-login / admin-forced password change. */
+export const completeReset = async (password) => {
+  if (!supabaseConfigured || !supabase) throw new Error("API not configured");
+  const { error } = await supabase.auth.updateUser({ password });
+  if (error) throw error;
+  if (apiConfigured) await api.post("/api/users/me/complete-reset", {});
+  const profile = await fetchProfile();
+  if (profile) return { ...profile, must_reset: false };
+  const session = currentUser();
+  const next = { ...session, must_reset: false };
+  sessionStorage.setItem(SESSION, JSON.stringify(next));
+  return next;
+};
+
+export const usingCloudAuth = () => supabaseConfigured && apiConfigured;

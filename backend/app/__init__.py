@@ -1,0 +1,1 @@
+"""FHN Smeta Yoxlama API."""

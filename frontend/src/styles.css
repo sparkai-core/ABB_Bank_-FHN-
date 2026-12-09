@@ -26,15 +26,15 @@
   --logo: #b61d29;
   --hero: linear-gradient(152deg, #cc2a36 0%, #ad1d29 48%, #7c111b 100%);
   --hero-ink: #ffffff;
-  --bad: #c0261b;
-  --bad-soft: #fdeceb;
-  --warn: #9a5b00;
-  --warn-soft: #fcf3e3;
-  --warn-fill: #d99a2b;
-  --ok: #0f7a62;
-  --ok-soft: #e7f6f1;
-  --over: #3d5a99;
-  --over-soft: #e9eef8;
+  --bad: #d23f3a;
+  --bad-soft: #fdeded;
+  --warn: #b57413;
+  --warn-soft: #fbf2df;
+  --warn-fill: #e0a63c;
+  --ok: #158a6b;
+  --ok-soft: #e6f6f0;
+  --over: #41619e;
+  --over-soft: #eaeff8;
   --bid-fill: #4a5560;
   --ref-fill: #bcc3cb;
   --violet: #5b4b8a;
@@ -887,8 +887,27 @@ h3 { font-weight: 600; }
 }
 .dash-note { color: var(--muted); font-size: var(--t-sm); max-width: 640px; }
 .chart-grid { display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
-.chart-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; min-width: 0; align-items: stretch; }
-.chart-row > .chart-card { height: auto; }
+.chart-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-width: 0; align-items: stretch; width: 100%; }
+.chart-row > .chart-card { height: auto; min-height: 280px; }
+.chart-row.full, .chart-row.wide { grid-template-columns: 1fr; }
+.chart-card .bar-list { flex: 1; }
+.chart-card .bar-track { height: 12px; }
+.nav-group {
+  margin: 14px 12px 6px;
+  padding: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.template-formats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.template-formats > span { width: 100%; font-size: var(--t-sm); font-weight: 600; color: var(--muted); }
+/* Full-width chart rows so bar charts use the whole desk width */
+.chart-row.wide { grid-template-columns: 1fr; }
+.chart-row.wide .bar-list { gap: 12px; }
+.chart-row.wide .bar-track { height: 12px; }
+.chart-row.wide .bar-row { padding: 4px 0; }
 .risk-panel { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 8px 16px; align-items: stretch; flex: 1; }
 .risk-panel svg { width: 132px; height: 132px; align-self: center; }
 .risk-counts { display: flex; flex-direction: column; justify-content: space-between; gap: 0; min-width: 0; }
@@ -1513,7 +1532,8 @@ select option { background: var(--surface); color: var(--ink); }
 .next-list .kind-badge { width: 36px; height: 36px; font-size: 9.5px; }
 .next-name b { display: block; font-size: var(--t-sm); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .next-name small { color: var(--muted); font-size: var(--t-meta); }
-.next-dev { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.next-dev { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+.next-dev.risk-red, .next-dev.risk-amber, .next-dev.risk-green { color: var(--ink); }
 .next-open { display: inline-flex; align-items: center; gap: 4px; color: var(--brand-text); font-weight: 600; font-size: var(--t-sm); }
 .next-up .empty { border: 0; padding: 14px; }
 
@@ -1584,6 +1604,16 @@ select option { background: var(--surface); color: var(--ink); }
   display: flex; flex-direction: column; gap: 8px;
 }
 .match-fix small { color: var(--warn); font-size: var(--t-meta); font-weight: 600; }
+/* AI suggestion framing for lines that need review */
+.ai-fix { background: color-mix(in srgb, var(--brand-soft) 60%, var(--surface)); border: 1px solid color-mix(in srgb, var(--brand) 22%, transparent); }
+.ai-fix small { color: var(--ink-soft, var(--muted)); font-weight: 500; }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ai-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: var(--r-pill); background: var(--brand-solid); color: #fff; font-size: var(--t-micro); font-weight: 700; letter-spacing: 0.02em; }
+.ai-conf { padding: 2px 9px; border-radius: var(--r-pill); font-size: var(--t-micro); font-weight: 700; font-variant-numeric: tabular-nums; }
+.ai-conf.c-hi { background: var(--ok-soft); color: var(--ok); }
+.ai-conf.c-mid { background: var(--warn-soft); color: var(--warn); }
+.ai-conf.c-lo { background: var(--bad-soft); color: var(--bad); }
+.ai-why { margin: 0; color: var(--muted); font-size: var(--t-meta); font-style: italic; }
 .match-fix > div { display: flex; gap: 8px; align-items: center; }
 .match-fix select {
   flex: 1; min-width: 0; height: 34px;

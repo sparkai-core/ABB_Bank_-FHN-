@@ -17,6 +17,7 @@ import {
   MessageSquare,
   Ban,
   ScanText,
+  Sparkles,
   Upload,
   UserCheck,
   X,
@@ -30,7 +31,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { copy, formatDate, money, signed } from "./copy.js";
-import { DEMO, currentUser, login, logout, renameUser, signup } from "./auth.js";
+import { DEMO, completeReset, currentUser, login, logout, renameUser, restoreSession, signup } from "./auth.js";
+import { api, ApiError } from "./api/client.js";
 import ProductPreview from "./ProductPreview.jsx";
 import SignInSplash from "./SignInSplash.jsx";
 import { PRICE_BOOK, SAMPLES, importNormPrices, listNorms, referenceRate, resetAllNorms, scopeMissing } from "./engine/catalog.js";
@@ -68,7 +70,8 @@ import {
   removeLine,
   searchNorms,
   setManualRate,
-} from "./engine/store.js";
+} from "./engine/activeStore.js";
+import { usingCloudStore } from "./engine/activeStore.js";
 
 const toast = (message) => {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("smeta-toast", { detail: message }));
@@ -170,7 +173,7 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
       await finish(session);
     } catch (err) {
       const code = err instanceof Error ? err.message : "";
-      const known = { exists: text.errExists, mismatch: text.errMatch };
+      const known = { exists: text.errExists, mismatch: text.errMatch, disabled: text.errDisabled };
       setError(known[code] || text.errGeneric);
       setBusy(false);
     }
@@ -262,6 +265,55 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
   );
 };
 
+// Shown on first sign in (or after an admin password reset) to set a new password.
+const FirstReset = ({ lang, onDone, onLogout }) => {
+  const text = copy[lang].auth;
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (event) => {
+    event.preventDefault();
+    if (password.length < 8) { setError(text.resetShort); return; }
+    if (password !== confirm) { setError(text.resetMismatch); return; }
+    setError("");
+    setBusy(true);
+    try {
+      const next = await completeReset(password);
+      onDone(next);
+    } catch {
+      setError(text.errGeneric);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="login is-open">
+      <div className="login-shell">
+        <section className="login-art is-open">
+          <Brand onDark hint={copy[lang].product} />
+          <div className="login-pitch"><h1>{text.resetTitle}</h1><p className="lede">{text.resetLead}</p></div>
+        </section>
+        <section className="login-form">
+          <div className="auth-panel">
+            <div><h2>{text.resetTitle}</h2><p className="lede">{text.resetLead}</p></div>
+            <form className="form" onSubmit={submit}>
+              {error ? <div className="banner" role="alert">{error}</div> : null}
+              <label className="field"><span>{text.newPassword}</span>
+                <input className="input" type="password" required minLength={8} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+              <label className="field"><span>{text.confirmPassword}</span>
+                <input className="input" type="password" required minLength={8} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
+              <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
+                {busy ? <span className="spinner" /> : null}{busy ? text.wait : text.resetCta}
+              </button>
+            </form>
+            <p className="switch-auth"><button type="button" onClick={onLogout}>{copy[lang].nav ? copy[lang].signOut : "Sign out"}</button></p>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
+
 const Deviation = ({ value, flag }) => {
   if (flag === "gap" || value === null || value === undefined) return <span className="muted" />;
   const number = Number(value);
@@ -343,9 +395,17 @@ const MatchFix = ({ line, text, lang, code, onCode, onConfirm, onManual }) => {
   const [price, setPrice] = useState("");
   const [reason, setReason] = useState("");
   const ready = price !== "" && Number.isFinite(Number(String(price).replace(",", "."))) && reason.trim();
+  const conf = Number(line.confidence);
+  const pct = conf > 0 && conf <= 1 ? Math.round(conf * 100) : null;
+  const band = conf >= 0.75 ? "hi" : conf >= 0.4 ? "mid" : "lo";
   return (
-    <div className="match-fix">
-      <small>{manual ? text.manualHint : text.confirmHint}{!manual && Number(line.confidence) > 0 && Number(line.confidence) < 1 ? <b className="conf">{text.confidence(Math.round(Number(line.confidence) * 100))}</b> : null}</small>
+    <div className="match-fix ai-fix">
+      <div className="ai-head">
+        <span className="ai-badge"><Sparkles size={12} strokeWidth={2.5} /> {text.aiSuggestion}</span>
+        {!manual && pct != null ? <b className={`ai-conf c-${band}`}>{text.aiConfidence(pct)}</b> : null}
+      </div>
+      <small>{manual ? text.manualHint : text.confirmHint}</small>
+      {!manual && line.ai_rationale ? <p className="ai-why">{line.ai_rationale}</p> : null}
       {manual ? (
         <div className="manual-form">
           <input className="price-input" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder={text.manualPrice(line.unit)} aria-label={text.manualPrice(line.unit)} />
@@ -698,7 +758,11 @@ const Review = ({ lang, review, setReview }) => {
   const actor = currentUser()?.name || "";
   const section = (line) => (lang === "az" ? line.section_az : line.section_en);
   const waiting = review.lines.filter((line) => line.match === "needs_review").length;
-  const apply = (next) => { if (next) setReview(next); };
+  const apply = async (next) => {
+    const value = await next;
+    if (value?.snapshot) setReview(value.snapshot);
+    else if (value) setReview(value);
+  };
   const scope = review.scope || [];
   const count = (id) => review.lines.filter(FILTERS[id]).length + (id === "gap" ? scope.length : 0);
   const visible = review.lines.filter(FILTERS[focus]);
@@ -725,12 +789,25 @@ const Review = ({ lang, review, setReview }) => {
               <Check size={15} /> {text.confirmAllButton}
             </button>
           ) : null}
-          <button type="button" className="btn btn-ghost" onClick={() => downloadBlob(`${review.title_en.replace(/\.(csv|txt|xlsx?|xlsm|pdf|docx?)$/i, "")} check.csv`, reportCsv(review.id), "text/csv")}>
-            <Download size={15} /> {text.exportTable}
-          </button>
-          <button type="button" className={`btn ${choice ? "btn-primary" : "btn-ghost"}`} onClick={exportPdf}>
-            <FileText size={15} /> {text.exportReport}
-          </button>
+          {["xlsx", "csv", "pdf", "docx"].map((fmt) => (
+            <button
+              key={fmt}
+              type="button"
+              className={`btn ${fmt === "pdf" && choice ? "btn-primary" : "btn-ghost"}`}
+              onClick={async () => {
+                try {
+                  const { downloadReport } = await import("./engine/activeStore.js");
+                  await downloadReport(review.id, fmt, lang);
+                } catch {
+                  if (fmt === "csv") downloadBlob(`${review.title_en.replace(/\.(csv|txt|xlsx?|xlsm|pdf|docx?)$/i, "")} check.csv`, reportCsv(review.id), "text/csv");
+                  else if (fmt === "pdf") exportPdf();
+                  else toast(text.apiDown);
+                }
+              }}
+            >
+              <Download size={15} /> {fmt.toUpperCase()}
+            </button>
+          ))}
         </div>
       </header>
 
@@ -1036,7 +1113,7 @@ const DecisionPill = ({ choice, text }) => (
   <span className={`decision-pill d-${choice || "none"}`}>{text.decided[choice] || text.decided.none}</span>
 );
 
-const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
+const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear, focusUpload = false }) => {
   const text = copy[lang];
   const [reading, setReading] = useState(false);
   const [readingName, setReadingName] = useState("");
@@ -1183,9 +1260,34 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
             ))}
           </ol>
           <p className="help-note">{text.fileNeedsNote}</p>
-          <a className="btn btn-ghost" href={SAMPLES[0].file} download={SAMPLES[0].filename}>
-            <Download size={15} /> {text.template}
-          </a>
+          <div className="template-formats">
+            <span>{text.template}</span>
+            {["xlsx", "csv", "pdf", "docx"].map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                className="btn btn-ghost"
+                onClick={async () => {
+                  try {
+                    const { downloadTemplate } = await import("./engine/activeStore.js");
+                    await downloadTemplate(fmt);
+                  } catch {
+                    if (fmt === "csv") {
+                      const link = document.createElement("a");
+                      link.href = SAMPLES[0].file;
+                      link.download = SAMPLES[0].filename;
+                      link.click();
+                    } else {
+                      toast(text.apiDown);
+                    }
+                  }
+                }}
+              >
+                <Download size={14} /> {fmt.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          {focusUpload ? <p className="help-note">{text.uploadLead || text.fileNeedsNote}</p> : null}
         </aside>
       </section>
 
@@ -1342,9 +1444,9 @@ const SettingsPage = ({ lang, setLang, user, setUser, onLogout, setReview }) => 
           </div>
           <form
             className="name-row"
-            onSubmit={(event) => {
+            onSubmit={async (event) => {
               event.preventDefault();
-              const next = renameUser(name);
+              const next = await renameUser(name);
               if (next) { setUser(next); toast(text.toastNamed); }
             }}
           >
@@ -1927,7 +2029,7 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
           </div>
         </section>
       </div>
-      <div className="chart-row">
+      <div className="chart-row wide">
         <section className="chart-card">
           <div className="chart-head">
             <h2>{text.gapChart}</h2>
@@ -2138,6 +2240,177 @@ const GuidePage = ({ lang, onGo }) => {
   );
 };
 
+// ---- Management screens, backed by the FastAPI + Supabase backend ----
+
+const AdminOnly = ({ lang }) => (
+  <div className="page"><header className="page-head"><div><h1>{copy[lang].nav.users}</h1></div></header>
+    <section className="card"><p className="empty">{copy[lang].adminOnly}</p></section></div>
+);
+
+const ApiHint = ({ lang, error }) => (
+  <section className="card"><p className="empty">{error || copy[lang].apiDown}</p></section>
+);
+
+const UsersPage = ({ lang, user }) => {
+  const text = copy[lang];
+  const [users, setUsers] = useState(null);
+  const [error, setError] = useState("");
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("analyst");
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState(null);
+
+  const load = async () => {
+    try { setUsers((await api.get("/api/users")).users); setError(""); }
+    catch (err) { setError(err instanceof ApiError ? err.message : text.apiDown); }
+  };
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  if (user.role !== "admin") return <AdminOnly lang={lang} />;
+
+  const addUser = async (event) => {
+    event.preventDefault();
+    setBusy(true); setCreated(null);
+    try {
+      const res = await api.post("/api/users", { email, name, role });
+      setCreated(res); setEmail(""); setName(""); setRole("analyst");
+      await load();
+    } catch (err) { setError(err instanceof ApiError ? err.message : text.apiDown); }
+    setBusy(false);
+  };
+  const patch = async (id, body) => { try { await api.patch(`/api/users/${id}`, body); await load(); } catch (err) { setError(err.message); } };
+  const reset = async (id) => { try { const r = await api.post(`/api/users/${id}/reset-password`); setCreated({ email: "(reset)", temp_password: r.temp_password }); } catch (err) { setError(err.message); } };
+
+  return (
+    <div className="page">
+      <header className="page-head"><div><h1>{text.nav.users}</h1><p>{text.usersLead}</p></div></header>
+      <section className="card">
+        <h2>{text.addUser}</h2>
+        <form className="add-grid" onSubmit={addUser}>
+          <label className="wide"><span>{text.auth.email}</span><input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" /></label>
+          <label className="wide"><span>{text.auth.name}</span><input className="input" required value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label><span>{text.role}</span>
+            <select className="input" value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="analyst">{text.roleAnalyst}</option>
+              <option value="viewer">{text.roleViewer}</option>
+              <option value="admin">{text.roleAdmin}</option>
+            </select></label>
+          <div className="add-actions"><button className="btn btn-primary" disabled={busy}><Plus size={15} /> {text.addUser}</button></div>
+        </form>
+        {created ? (
+          <div className="banner ok-banner" role="status">
+            {text.tempPassword}: <code>{created.temp_password}</code> — {text.tempPasswordNote}
+          </div>
+        ) : null}
+        {error ? <div className="banner" role="alert">{error}</div> : null}
+      </section>
+      <section className="card table-card">
+        <div className="table-head"><h2>{text.allUsers}</h2></div>
+        {users === null ? <ApiHint lang={lang} error={error} /> : (
+          <table className="data"><thead><tr><th>{text.auth.name}</th><th>{text.auth.email}</th><th>{text.role}</th><th>{text.status}</th><th /></tr></thead>
+            <tbody>
+              {users.map((u) => (
+                <tr key={u.id}>
+                  <td>{u.name}</td>
+                  <td>{u.email}</td>
+                  <td>
+                    <select className="mini-select" value={u.role} disabled={u.id === user.id} onChange={(e) => patch(u.id, { role: e.target.value })}>
+                      <option value="analyst">{text.roleAnalyst}</option>
+                      <option value="viewer">{text.roleViewer}</option>
+                      <option value="admin">{text.roleAdmin}</option>
+                    </select>
+                  </td>
+                  <td><span className={`tag ${u.status === "active" ? "tag-close" : "tag-under"}`}>{u.status === "active" ? text.statusActive : text.statusDisabled}</span></td>
+                  <td className="row-actions">
+                    <button type="button" className="link-btn small" onClick={() => reset(u.id)}>{text.resetPw}</button>
+                    {u.id !== user.id ? (
+                      <button type="button" className="link-btn small" onClick={() => patch(u.id, { status: u.status === "active" ? "disabled" : "active" })}>
+                        {u.status === "active" ? text.disable : text.enable}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </div>
+  );
+};
+
+const AuditPage = ({ lang, user }) => {
+  const text = copy[lang];
+  const [logs, setLogs] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.get("/api/audit-logs").then((r) => setLogs(r.logs)).catch((err) => setError(err instanceof ApiError ? err.message : text.apiDown));
+  }, [text.apiDown]);
+  if (user.role !== "admin") return <AdminOnly lang={lang} />;
+  return (
+    <div className="page">
+      <header className="page-head"><div><h1>{text.nav.audit}</h1><p>{text.auditLead}</p></div></header>
+      <section className="card table-card">
+        {logs === null ? <ApiHint lang={lang} error={error} /> : (
+          <table className="data"><thead><tr><th>{text.auditWhen}</th><th>{text.auditWho}</th><th>{text.auditAction}</th><th>{text.auditEntity}</th></tr></thead>
+            <tbody>
+              {logs.map((log) => (
+                <tr key={log.id}>
+                  <td>{formatDate(new Date(log.at), lang, { time: true })}</td>
+                  <td>{log.actor_email || "—"}</td>
+                  <td><span className="tag tag-close">{log.action}</span></td>
+                  <td>{log.entity}{log.entity_id ? ` · ${String(log.entity_id).slice(0, 8)}` : ""}</td>
+                </tr>
+              ))}
+              {logs.length === 0 ? <tr><td colSpan={4} className="empty-row">{text.auditEmpty}</td></tr> : null}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </div>
+  );
+};
+
+const AnalyticsPage = ({ lang }) => {
+  const text = copy[lang];
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api.get("/api/analytics/overview").then(setData).catch((err) => setError(err instanceof ApiError ? err.message : text.apiDown));
+  }, [text.apiDown]);
+  if (!data) return <div className="page"><header className="page-head"><div><h1>{text.nav.analytics}</h1></div></header><ApiHint lang={lang} error={error} /></div>;
+  const risk = data.risk || { red: 0, amber: 0, green: 0 };
+  const maxSection = Math.max(1, ...data.sections.map((s) => Math.abs(s.deviation)));
+  return (
+    <div className="page">
+      <header className="page-head"><div><h1>{text.nav.analytics}</h1><p>{data.total} {text.journeyFiles}, {data.waiting} {text.filterOpen.toLowerCase()}</p></div></header>
+      <div className="kpi-tiles">
+        <div className="kpi"><span>{text.light.red}</span><strong className="risk-red">{risk.red}</strong></div>
+        <div className="kpi"><span>{text.light.amber}</span><strong className="risk-amber">{risk.amber}</strong></div>
+        <div className="kpi"><span>{text.light.green}</span><strong className="risk-green">{risk.green}</strong></div>
+        <div className="kpi"><span>{text.filterDone}</span><strong>{data.decided}/{data.total}</strong></div>
+      </div>
+      <section className="chart-card">
+        <div className="chart-head"><h2>{text.deskSections}</h2><span>{data.sections.length}</span></div>
+        <div className="bar-list">
+          {data.sections.map((s) => {
+            const tone = s.deviation < -5 ? "neg" : s.deviation > 5 ? "pos" : "ok";
+            return (
+              <div className="bar-row" key={s.name_en}>
+                <strong>{lang === "az" ? s.name_az : s.name_en}</strong>
+                <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(s.deviation) / maxSection) * 100}%` }} /></span>
+                <span className={tone === "neg" ? "risk-red" : tone === "pos" ? "risk-amber" : "risk-green"}>{signed(s.deviation)}</span>
+              </div>
+            );
+          })}
+          {data.sections.length === 0 ? <p className="empty">{text.allDecided}</p> : null}
+        </div>
+      </section>
+    </div>
+  );
+};
+
 const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) => {
   const [view, setView] = useState("dashboard");
   const [opened, setOpened] = useState(null);
@@ -2150,8 +2423,8 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
       : (lang === "az" ? openedCard?.title_az : openedCard?.title_en))
     : "";
   const crumb = opened && (view === "review" || view === "compare") ? fileTitle : (text.nav[view] || text.nav.projects);
-  const openFile = (projectId, next = "review") => {
-    const data = openProject(projectId);
+  const openFile = async (projectId, next = "review") => {
+    const data = await openProject(projectId);
     if (!data) return;
     setReview(data);
     setOpened(projectId);
@@ -2174,6 +2447,7 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           <Brand hint={text.product} />
         </div>
         <nav className="nav">
+          <p className="nav-group">Workspace</p>
           <button type="button" className={view === "dashboard" ? "active" : ""} onClick={() => open("dashboard")}>
             <LayoutDashboard size={16} /> {text.nav.dashboard}
           </button>
@@ -2181,6 +2455,27 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             <FolderKanban size={16} /> {text.nav.projects}
             {(review.projects || []).filter((item) => !item.decision).length ? <em className="nav-count">{(review.projects || []).filter((item) => !item.decision).length}</em> : null}
           </button>
+          <button type="button" className={view === "newEstimate" ? "active" : ""} onClick={() => open("newEstimate")}>
+            <Upload size={16} /> {text.nav.newEstimate}
+          </button>
+          <button type="button" className={view === "allEstimates" ? "active" : ""} onClick={() => open("allEstimates")}>
+            <FileSpreadsheet size={16} /> {text.nav.allEstimates}
+          </button>
+
+          <p className="nav-group">Validation modules</p>
+          <button type="button" className={view === "reading" ? "active" : ""} onClick={() => open(opened ? "review" : "projects")}>
+            <ScanText size={16} /> {text.nav.reading}
+          </button>
+          <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>
+            <Database size={16} /> {text.nav.reference}
+          </button>
+          <button type="button" className={view === "aiMatch" ? "active" : ""} onClick={() => open(opened ? "review" : "projects")}>
+            <Sparkles size={16} /> {text.nav.aiMatch}
+          </button>
+          <button type="button" className={view === "risk" ? "active" : ""} onClick={() => open(opened ? "review" : "projects")}>
+            <ShieldCheck size={16} /> {text.nav.risk}
+          </button>
+
           {opened ? (
             <div className="file-context">
               <div className="file-context-head">
@@ -2188,21 +2483,29 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
                 <button type="button" aria-label={text.closeFile} onClick={closeFile}><X size={14} /></button>
               </div>
               <button type="button" className={view === "review" ? "active" : ""} onClick={() => openFile(opened, "review")}>
-                <ShieldCheck size={16} /> {text.nav.review}
+                <ShieldCheck size={16} /> {text.nav.analyst}
               </button>
               <button type="button" className={view === "compare" ? "active" : ""} onClick={() => openFile(opened, "compare")}>
                 <GitCompare size={16} /> {text.nav.compare}
               </button>
             </div>
           ) : null}
-          <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>
-            <Database size={16} /> {text.nav.database}
+
+          <p className="nav-group">Management</p>
+          <button type="button" className={view === "analytics" ? "active" : ""} onClick={() => open("analytics")}>
+            <LayoutDashboard size={16} /> {text.nav.analytics}
           </button>
-          <button type="button" className={view === "guide" ? "active" : ""} onClick={() => open("guide")}>
-            <BookOpen size={16} /> {text.nav.guide}
+          <button type="button" className={view === "audit" ? "active" : ""} onClick={() => open("audit")}>
+            <FileText size={16} /> {text.nav.audit}
+          </button>
+          <button type="button" className={view === "users" ? "active" : ""} onClick={() => open("users")}>
+            <UserCheck size={16} /> {text.nav.users}
           </button>
           <button type="button" className={view === "settings" ? "active" : ""} onClick={() => open("settings")}>
             <Settings size={16} /> {text.nav.settings}
+          </button>
+          <button type="button" className={view === "guide" ? "active" : ""} onClick={() => open("guide")}>
+            <BookOpen size={16} /> {text.nav.guide}
           </button>
         </nav>
         <div className="rail-foot">
@@ -2243,11 +2546,12 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
               onGo={open}
             />
           ) : null}
-          {view === "projects" ? (
+          {view === "projects" || view === "newEstimate" || view === "allEstimates" ? (
             <Tenders
-              key="projects"
+              key={view}
               lang={lang}
               review={review}
+              focusUpload={view === "newEstimate"}
               onOpen={(projectId, next) => openFile(projectId, next)}
               onUpload={async (body) => {
                 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -2260,14 +2564,14 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
                 setView("review");
                 toast(text.toastUploaded);
               }}
-              onRemove={(projectId) => {
-                const data = removeProject(projectId);
+              onRemove={async (projectId) => {
+                const data = await removeProject(projectId);
                 setReview(data);
                 toast(text.toastRemoved);
                 if (projectId === opened) closeFile();
               }}
-              onClear={() => {
-                setReview(clearUploads());
+              onClear={async () => {
+                setReview(await clearUploads());
                 toast(text.toastCleared);
                 if (opened && opened !== "sample" && opened !== "bench") closeFile();
               }}
@@ -2276,6 +2580,9 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           {opened && review.id === opened && view === "review" ? <Review key={review.id} lang={lang} review={review} setReview={setReview} /> : null}
           {opened && review.id === opened && view === "compare" ? <ComparePage key={review.id} lang={lang} review={review} /> : null}
           {view === "database" ? <DatabasePage key={`db-${readPrefs().index}-${readPrefs().workType}-${bookVersion}`} lang={lang} onChange={() => { setBookVersion((v) => v + 1); setReview(snapshot()); }} /> : null}
+          {view === "analytics" ? <AnalyticsPage lang={lang} /> : null}
+          {view === "audit" ? <AuditPage lang={lang} user={user} /> : null}
+          {view === "users" ? <UsersPage lang={lang} user={user} /> : null}
           {view === "guide" ? <GuidePage lang={lang} onGo={open} /> : null}
           {view === "settings" ? <SettingsPage key="settings" lang={lang} setLang={setLang} user={user} setUser={setUser} setReview={setReview} onLogout={onLogout} /> : null}
         </div>
@@ -2297,6 +2604,16 @@ const App = () => {
     if (curtain && animDone && !booting && review) setCurtain(false);
   }, [curtain, animDone, booting, review]);
 
+  // Rehydrate the Supabase session on a fresh page load.
+  useEffect(() => {
+    let alive = true;
+    restoreSession().then((session) => {
+      if (alive && session && !currentUser()?.id) setUser(session);
+      else if (alive && session) setUser(session);
+    });
+    return () => { alive = false; };
+  }, []);
+
   useEffect(() => {
     localStorage.setItem(LANG_KEY, lang);
     document.documentElement.lang = lang;
@@ -2312,13 +2629,17 @@ const App = () => {
     setBooting(true);
     const loadDesk = async () => {
       await initStore();
-      dedupeProjects();
+      if (usingCloudStore()) {
+        return snapshot();
+      }
+      await dedupeProjects();
       const samplesReady = localStorage.getItem("smeta.files.v8") === "1";
       if (!samplesReady) {
-        SAMPLES.forEach((sample) => {
-          const hit = (snapshot().projects || []).find((item) => item.title_en === sample.filename);
-          if (hit) removeProject(hit.id);
-        });
+        const current = await snapshot();
+        for (const sample of SAMPLES) {
+          const hit = (current.projects || []).find((item) => item.title_en === sample.filename);
+          if (hit) await removeProject(hit.id);
+        }
       }
       for (const sample of SAMPLES) {
         if (samplesReady && hasFile(sample.filename)) continue;
@@ -2340,9 +2661,20 @@ const App = () => {
         setReview(data);
         setBooting(false);
       })
-      .catch(() => {
+      .catch(async () => {
         if (!alive) return;
-        setReview(snapshot());
+        try {
+          // Cloud API down: fall back to the local IndexedDB store so the UI still opens.
+          const { snapshot: localSnapshot, initStore: localInit } = await import("./engine/store.js");
+          await localInit();
+          setReview(localSnapshot());
+        } catch {
+          setReview({
+            id: null, title_en: "", title_az: "", projects: [], lines: [],
+            score: { light: "amber", contractor_total: "0.00", reference_total: "0.00", deviation_pct: null, sentence_en: "", sentence_az: "", empty: true },
+            decision: null, scope: [], norm_choices: [],
+          });
+        }
         setBooting(false);
       });
     return () => { alive = false; };
@@ -2374,6 +2706,9 @@ const App = () => {
         onDone={() => setAnimDone(true)}
       />
     );
+  }
+  if (user.must_reset) {
+    return <FirstReset lang={lang} onDone={(next) => setUser(next)} onLogout={leave} />;
   }
   if (booting || !review) return <Loader lang={lang} />;
   return (
