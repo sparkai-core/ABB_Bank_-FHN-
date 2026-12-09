@@ -1471,6 +1471,61 @@ select option { background: var(--surface); color: var(--ink); }
 .tender-card:hover .tender-remove { background: var(--surface-3); }
 
 /* ---------- Desk journey ---------- */
+.coach {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+}
+.coach-step {
+  flex: none;
+  min-width: 46px;
+  padding: 4px 8px;
+  border-radius: var(--r-pill);
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  font-size: var(--t-micro);
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.coach-copy { min-width: 0; flex: 1; }
+.coach-copy b { display: block; font-size: var(--t-sm); }
+.coach-copy p { margin: 2px 0 0; color: var(--muted); font-size: var(--t-sm); }
+.coach > .btn { flex: none; }
+.coach > .btn:disabled { opacity: 1; background: var(--surface-2); color: var(--muted); }
+.tour-back {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(28, 16, 18, 0.46);
+}
+.tour-card {
+  width: min(440px, 100%);
+  padding: 22px 22px 18px;
+  background: var(--surface);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(28, 16, 18, 0.28);
+}
+.tour-top, .tour-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tour-card h2 { margin: 14px 0 8px; font-size: var(--t-h2); letter-spacing: -0.02em; }
+.tour-card p { margin: 0; color: var(--ink-2); font-size: var(--t-body); line-height: 1.45; }
+.tour-dots { display: flex; gap: 6px; list-style: none; margin: 18px 0 16px; padding: 0; }
+.tour-dots li { width: 22px; height: 3px; border-radius: 99px; background: var(--line-strong); }
+.tour-dots li.on { background: var(--brand-solid); }
+.tour-dots li.done { background: var(--ok); }
+@media (max-width: 720px) {
+  .coach { flex-wrap: wrap; }
+  .coach > .btn { width: 100%; }
+}
+
 .journey {
   background: var(--surface);
   border-radius: var(--r-lg);

@@ -2116,6 +2116,109 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
 
 const ROLE_ICON = { code: Cpu, ai: ScanText, person: UserCheck };
 
+const WALK_KEY = "smeta.walk.v1";
+
+const nextCoach = (review, text) => {
+  const projects = review?.projects || [];
+  const rank = { red: 0, amber: 1, green: 2 };
+  const name = (item) => item?.title_en || "";
+  const code = (item) => text.light[item?.light] || "";
+  if (!projects.length) {
+    return { key: "upload", view: "projects", file: null, title: text.coach.upload.title, body: text.coach.upload.body };
+  }
+  const waitingFile = [...projects].sort((a, b) => (b.waiting || 0) - (a.waiting || 0))[0];
+  if ((waitingFile?.waiting || 0) > 0) {
+    return {
+      key: "match",
+      view: "review",
+      file: waitingFile,
+      title: text.coach.match.title,
+      body: text.coach.match.body(waitingFile.waiting, name(waitingFile)),
+    };
+  }
+  const open = projects.filter((item) => !item.decision);
+  if (open.length) {
+    const file = [...open].sort((a, b) => (rank[a.light] ?? 9) - (rank[b.light] ?? 9) || (Number(a.deviation_pct) || 0) - (Number(b.deviation_pct) || 0))[0];
+    return {
+      key: "decide",
+      view: "review",
+      file,
+      title: text.coach.decide.title,
+      body: text.coach.decide.body(name(file), code(file)),
+    };
+  }
+  const file = projects.find((item) => item.decision) || projects[0];
+  return {
+    key: "report",
+    view: "review",
+    file,
+    title: text.coach.report.title,
+    body: text.coach.report.body(name(file)),
+  };
+};
+
+const Coach = ({ lang, review, view, opened, onGo, onOpen }) => {
+  const text = copy[lang];
+  const step = nextCoach(review, text);
+  const here = step.file
+    ? opened === step.file.id && view === "review"
+    : view === "projects" || view === "newEstimate";
+  const go = () => {
+    if (step.file) onOpen(step.file.id);
+    else onGo(step.view);
+  };
+  const index = { upload: 1, match: 2, decide: 4, report: 5 }[step.key] || 1;
+  return (
+    <aside className="coach" aria-live="polite">
+      <span className="coach-step">{index} / 5</span>
+      <div className="coach-copy">
+        <b>{step.title}</b>
+        <p>{step.body}</p>
+      </div>
+      <button type="button" className="btn btn-primary" onClick={go} disabled={here}>
+        {here ? text.coachHere : text.coachGo} {here ? null : <ArrowRight size={15} />}
+      </button>
+    </aside>
+  );
+};
+
+const Tour = ({ lang, onClose }) => {
+  const text = copy[lang];
+  const [index, setIndex] = useState(0);
+  const step = text.tour[index];
+  const last = index === text.tour.length - 1;
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === "Escape") onClose();
+      if (event.key === "ArrowRight" && !last) setIndex((value) => value + 1);
+      if (event.key === "ArrowLeft" && index > 0) setIndex((value) => value - 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [index, last, onClose]);
+  return (
+    <div className="tour-back" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+      <div className="tour-card">
+        <div className="tour-top">
+          <span className="coach-step">{index + 1} / {text.tour.length}</span>
+          <button type="button" className="link-btn" onClick={onClose}>{text.tourSkip}</button>
+        </div>
+        <h2 id="tour-title">{step.title}</h2>
+        <p>{step.body}</p>
+        <ol className="tour-dots" aria-hidden="true">
+          {text.tour.map((item, dot) => <li key={item.title} className={dot === index ? "on" : dot < index ? "done" : ""} />)}
+        </ol>
+        <div className="tour-actions">
+          {index > 0 ? <button type="button" className="btn btn-ghost" onClick={() => setIndex((value) => value - 1)}>{text.tourBack}</button> : <span />}
+          <button type="button" className="btn btn-primary" onClick={() => (last ? onClose() : setIndex((value) => value + 1))}>
+            {last ? text.tourStart : text.tourNext} <ArrowRight size={15} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const Journey = ({ text, projects, rows, onGo }) => {
   const waiting = rows.filter((line) => line.match === "needs_review").length;
   const flagged = rows.filter((line) => line.flag && line.flag !== "close").length;
@@ -2451,6 +2554,11 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
   const open = (next) => { if (next !== view) setView(next); };
   const scroller = useRef(null);
   const [bookVersion, setBookVersion] = useState(0);
+  const [tour, setTour] = useState(() => localStorage.getItem(WALK_KEY) !== "done");
+  const finishTour = () => {
+    localStorage.setItem(WALK_KEY, "done");
+    setTour(false);
+  };
   useEffect(() => { scroller.current?.scrollTo({ top: 0 }); }, [view, opened]);
 
   return (
@@ -2549,9 +2657,11 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             <button type="button" className={view === "guide" ? "active" : ""} onClick={() => open("guide")}>{text.nav.guide}</button>
             <button type="button" className={view === "settings" ? "active" : ""} onClick={() => open("settings")}>{text.nav.settings}</button>
           </nav>
-          <button type="button" className="help-btn" onClick={() => open("guide")}><CircleHelp size={16} /> {text.help}</button>
+          <button type="button" className="help-btn" onClick={() => setTour(true)}><CircleHelp size={16} /> {text.help}</button>
         </header>
         <div className="page-scroll" ref={scroller}>
+          <Coach lang={lang} review={review} view={view} opened={opened} onGo={open} onOpen={(projectId) => openFile(projectId, "review")} />
+          {tour ? <Tour lang={lang} onClose={finishTour} /> : null}
           {view === "dashboard" ? (
             <Desk
               lang={lang}
