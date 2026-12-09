@@ -1757,7 +1757,8 @@ const DatabasePage = ({ lang, onChange }) => {
 const ComparePage = ({ lang, review }) => {
   const text = copy[lang];
   const title = lang === "az" ? review.title_az : review.title_en;
-  const board = compareBoard();
+  const loadedBoard = compareBoard();
+  const board = loadedBoard && Array.isArray(loadedBoard.rows) ? loadedBoard : { files: [], rows: [] };
   const lines = review.lines.map((line) => {
     const shared = board.rows.find((row) => row.code === line.code);
     const others = Object.entries(shared?.offers || {})
@@ -1890,7 +1891,8 @@ const Donut = ({ parts, center }) => {
 
 const Desk = ({ lang, review, onOpen, onGo }) => {
   const text = copy[lang];
-  const rows = extractedRows();
+  const loadedRows = review._rows || extractedRows();
+  const rows = Array.isArray(loadedRows) ? loadedRows : [];
   const projects = review.projects || [];
   const included = rows.filter((line) => line.included);
   const sum = (list, pick) => list.reduce((total, line) => total + Number(pick(line) || 0), 0);
@@ -2630,7 +2632,9 @@ const App = () => {
     const loadDesk = async () => {
       await initStore();
       if (usingCloudStore()) {
-        return snapshot();
+        const data = await snapshot();
+        data._rows = await extractedRows();
+        return data;
       }
       await dedupeProjects();
       const samplesReady = localStorage.getItem("smeta.files.v8") === "1";
