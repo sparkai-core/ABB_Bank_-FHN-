@@ -522,6 +522,18 @@ const MAP_FIELDS = ["work", "unit", "qty", "rate", "rateMaterial", "rateLabour",
 const ReadingCard = ({ review, text, onAdjust }) => {
   const r = review.reading;
   if (!r) return null;
+  if (!Array.isArray(r.sheets)) {
+    return (
+      <section className="reading-card t-info">
+        <span className="reading-icon"><FileText size={16} /></span>
+        <div className="reading-copy">
+          <b>{text.readTitle}</b>
+          <span>{text.readSummary(r.lines || 0, 1, Number(r.sheets) || 1)}.</span>
+        </div>
+        {onAdjust ? <button type="button" className="btn btn-ghost" onClick={onAdjust}>{text.adjustColumns}</button> : null}
+      </section>
+    );
+  }
   const used = r.sheets.filter((sheet) => sheet.included);
   const matched = used.filter((sheet) => sheet.status === "match").length;
   const stated = used.map((sheet) => sheet.largestStated).filter((v) => v != null);
