@@ -308,8 +308,9 @@ export const OriginalFileViewer = ({
   // Auto-switch sheet or PDF page and expand row window when selected line changes
   useEffect(() => {
     if (!isPdf || !match || match.status !== "found") return;
-    if (match.mode === "spreadsheet") setPdfViewMode("table");
-  }, [isPdf, match]);
+    if (match.mode === "spreadsheet" && pdfViewMode !== "table") setPdfViewMode("table");
+    if (match.mode === "pdf" && pdfViewMode !== "visual") setPdfViewMode("visual");
+  }, [isPdf, match, pdfViewMode]);
 
   useEffect(() => {
     if (!match) return;

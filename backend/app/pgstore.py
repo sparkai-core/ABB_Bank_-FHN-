@@ -319,32 +319,94 @@ def set_password(user_id: str, password: str) -> None:
 
 def ensure_known_profiles() -> int:
     """Give a profile to auth users who already uploaded a file or were created by an admin."""
-    sql = """
+    where = """
+        from auth.users u
+        where u.email is not null
+          and not exists (select 1 from public.profiles p where p.id = u.id)
+          and (
+            exists (select 1 from public.estimates e where e.created_by::text = u.id::text)
+            or exists (
+              select 1 from public.audit_logs a
+              where a.action = 'user.create' and a.entity_id = u.id::text
+            )
+            or exists (
+              select 1 from public.audit_logs a
+              where a.action = 'user.create'
+                and lower(coalesce(a.detail->>'email', '')) = lower(u.email)
+            )
+          )
+    """
+    role_sql = """
+               case
+                 when (
+                   select a.detail->>'role'
+                   from public.audit_logs a
+                   where a.action = 'user.create'
+                     and (a.entity_id = u.id::text or lower(coalesce(a.detail->>'email', '')) = lower(u.email))
+                   order by a.at desc
+                   limit 1
+                 ) in ('admin', 'analyst', 'viewer')
+                 then (
+                   select a.detail->>'role'
+                   from public.audit_logs a
+                   where a.action = 'user.create'
+                     and (a.entity_id = u.id::text or lower(coalesce(a.detail->>'email', '')) = lower(u.email))
+                   order by a.at desc
+                   limit 1
+                 )
+                 else 'analyst'
+               end
+    """
+    name_sql = "coalesce(nullif(u.raw_user_meta_data->>'name', ''), split_part(u.email, '@', 1))"
+    statements = [
+        f"""
+        insert into public.profiles (id, email, name, role, status, must_reset, created_by)
+        select u.id, u.email, {name_sql}, {role_sql}, 'active', true,
+               (select id from public.profiles where role = 'admin' order by created_at limit 1)
+        {where}
+        on conflict (id) do nothing
+        """,
+        f"""
+        insert into public.profiles (id, email, name, role, status, must_reset)
+        select u.id, u.email, {name_sql}, {role_sql}, 'active', true
+        {where}
+        on conflict (id) do nothing
+        """,
+        """
         insert into public.profiles (id, email, name, role, status, must_reset)
         select u.id,
                u.email,
                coalesce(nullif(u.raw_user_meta_data->>'name', ''), split_part(u.email, '@', 1)),
                'analyst',
                'active',
-               false
+               true
         from auth.users u
         where u.email is not null
           and not exists (select 1 from public.profiles p where p.id = u.id)
           and (
-            exists (select 1 from public.estimates e where e.created_by = u.id)
+            exists (select 1 from public.estimates e where e.created_by::text = u.id::text)
             or exists (
               select 1 from public.audit_logs a
               where a.action = 'user.create' and a.entity_id = u.id::text
             )
           )
         on conflict (id) do nothing
-    """
-    with connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql)
-            count = cur.rowcount
-        conn.commit()
-    return count
+        """,
+    ]
+    last_error = None
+    for sql in statements:
+        try:
+            with connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql)
+                    count = cur.rowcount
+                conn.commit()
+            return count
+        except Exception as exc:
+            last_error = exc
+    if last_error:
+        raise last_error
+    return 0
 
 
 def create_auth_user(email: str, password: str, metadata: dict | None = None) -> dict:
