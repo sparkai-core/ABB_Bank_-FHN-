@@ -228,6 +228,11 @@ export const downloadReport = async (projectId, fmt = "xlsx", lang = "en") => {
   saveBlob(blob, filename);
 };
 
+export const fetchReportPdfBytes = async (projectId, lang = "en") => {
+  const { blob } = await api.download(`/api/estimates/${projectId}/report?format=pdf&lang=${lang}`);
+  return new Uint8Array(await blob.arrayBuffer());
+};
+
 export const downloadTemplate = async (fmt = "xlsx") => {
   const { blob, filename } = await api.download(`/api/template?format=${fmt}`);
   saveBlob(blob, filename);
@@ -294,11 +299,29 @@ export const removeLine = async () => null;
 
 export const getOriginalFile = async (projectId, force = false) => {
   if (!force && _fileCache.has(projectId)) return _fileCache.get(projectId);
-  const { blob, filename } = await api.download(`/api/estimates/${projectId}/file/content`);
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  const out = { blob, bytes, filename, type: blob.type || "" };
-  _fileCache.set(projectId, out);
-  return out;
+  try {
+    const { blob, filename } = await api.download(`/api/estimates/${projectId}/file/content`);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const out = { blob, bytes, filename, type: blob.type || "" };
+    _fileCache.set(projectId, out);
+    return out;
+  } catch (err) {
+    // Fallback to signed URL endpoint if /file/content isn't available on an older deployment
+    if (err instanceof ApiError && err.status === 404) {
+      const signed = await api.get(`/api/estimates/${projectId}/file`);
+      if (signed?.url) {
+        const res = await fetch(signed.url);
+        if (res.ok) {
+          const blob = await res.blob();
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const out = { blob, bytes, filename: "estimate", type: blob.type || "" };
+          _fileCache.set(projectId, out);
+          return out;
+        }
+      }
+    }
+    throw err;
+  }
 };
 
 export const getOriginalPreview = async (projectId, force = false) => {

@@ -47,6 +47,7 @@ export const runAiMatch = (...args) => (useCloud() ? remote.runAiMatch(...args) 
 export const listReferencePrices = () => (useCloud() ? remote.listReferencePrices() : null);
 export const downloadTemplate = (...args) => remote.downloadTemplate(...args);
 export const downloadReport = (...args) => remote.downloadReport(...args);
+export const fetchReportPdfBytes = (...args) => (useCloud() ? remote.fetchReportPdfBytes(...args) : null);
 export const getOriginalFile = (...args) => (useCloud() ? remote.getOriginalFile(...args) : local.getOriginalFile(...args));
 export const getOriginalPreview = (...args) => (useCloud() ? remote.getOriginalPreview(...args) : local.getOriginalPreview(...args));
 export const attachOriginalFile = (...args) => (useCloud() ? remote.attachOriginalFile(...args) : local.attachOriginalFile(...args));

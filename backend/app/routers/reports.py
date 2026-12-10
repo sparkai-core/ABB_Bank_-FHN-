@@ -39,6 +39,7 @@ async def template(fmt: str = Query("xlsx", alias="format"), user: CurrentUser =
 async def report(
     estimate_id: str,
     fmt: str = Query("pdf", alias="format"),
+    lang: str = Query("en"),
     user: CurrentUser = Depends(current_user),
 ):
     if fmt not in reports.REPORT_BUILDERS:
@@ -46,6 +47,6 @@ async def report(
     snap = await service.snapshot(estimate_id, user)
     if snap is None:
         raise HTTPException(404, "Estimate not found")
-    data = reports.REPORT_BUILDERS[fmt](snap)
+    data = reports.REPORT_BUILDERS[fmt](snap, lang)
     base = _safe(snap["title_en"].rsplit(".", 1)[0]) + "-check"
     return _response(data, base, fmt)

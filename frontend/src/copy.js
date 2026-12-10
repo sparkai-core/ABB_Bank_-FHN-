@@ -701,6 +701,13 @@ const more = {
     reportsNone: "Not decided",
     reportsExportPortfolio: "Export portfolio CSV",
     reportsPortfolioExported: "Portfolio summary exported",
+    reportPreviewTitle: "Generated report preview",
+    reportPreviewSub: "Click any estimate to inspect or download",
+    reportPreviewBtn: "Preview",
+    reportStyledView: "Executive view",
+    reportPdfView: "Actual PDF",
+    reportBuildingPdf: "Generating PDF preview...",
+    reportFlaggedOnly: "Flagged",
   },
   az: {
     loginHead: "Podratçı smetalarını FHN normaları ilə yoxlayın.",
@@ -994,6 +1001,13 @@ const more = {
     reportsNone: "Qərar yoxdur",
     reportsExportPortfolio: "Portfel CSV ixrac et",
     reportsPortfolioExported: "Portfel xülasəsi ixrac edildi",
+    reportPreviewTitle: "Yaradılmış hesabat önbaxışı",
+    reportPreviewSub: "Baxmaq və ya yükləmək üçün istənilən smetaya klikləyin",
+    reportPreviewBtn: "Önbaxış",
+    reportStyledView: "İcmal görünüşü",
+    reportPdfView: "Faktiki PDF",
+    reportBuildingPdf: "PDF önbaxışı hazırlanır...",
+    reportFlaggedOnly: "İşarələnmiş",
   },
 };
 Object.keys(more).forEach((lang) => { Object.assign(copy[lang], more[lang]); });

@@ -43,6 +43,7 @@ import { api, ApiError } from "./api/client.js";
 import ProductPreview from "./ProductPreview.jsx";
 import SignInSplash from "./SignInSplash.jsx";
 import OriginalFileViewer from "./OriginalFileViewer.jsx";
+import ReportPreviewPane from "./ReportPreviewPane.jsx";
 import { PRICE_BOOK, SAMPLES, importNormPrices, listNorms, referenceRate, resetAllNorms, scopeMissing } from "./engine/catalog.js";
 import { SOURCES, WAGE_RATES } from "./engine/sources.js";
 import catalogue from "./engine/desn-catalogue.json";
@@ -2294,6 +2295,8 @@ const ReportsPage = ({ lang, review, onOpen, onGo }) => {
   const [busy, setBusy] = useState("");
   const [filter, setFilter] = useState("all"); // "all" | "decided" | "pending" | "red" | "amber" | "green"
   const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState(() => (typeof window === "undefined" || window.innerWidth >= 1080 ? (projects[0]?.id || "") : ""));
+  const [expanded, setExpanded] = useState(false);
   const cloud = usingCloudStore();
 
   const counts = useMemo(() => ({
@@ -2318,6 +2321,17 @@ const ReportsPage = ({ lang, review, onOpen, onGo }) => {
       return true;
     });
   }, [projects, filter, query]);
+
+  useEffect(() => {
+    if (selectedId && !projects.some((p) => p.id === selectedId)) {
+      setSelectedId(projects[0]?.id || "");
+    }
+  }, [projects, selectedId]);
+
+  const selectedItem = useMemo(
+    () => projects.find((p) => p.id === selectedId) || null,
+    [projects, selectedId],
+  );
 
   const download = async (item, fmt) => {
     const key = `${item.id}:${fmt}`;
@@ -2362,7 +2376,7 @@ const ReportsPage = ({ lang, review, onOpen, onGo }) => {
   };
 
   return (
-    <div className="page">
+    <div className={`page${selectedId ? " page-split" : ""}`}>
       <header className="page-head">
         <div>
           <h1>{text.nav.reports}</h1>
@@ -2422,48 +2436,78 @@ const ReportsPage = ({ lang, review, onOpen, onGo }) => {
             </div>
           </div>
 
-          {shown.length ? (
-            <div className="report-list">
-              {shown.map((item) => {
-                const title = lang === "az" ? item.title_az : item.title_en;
-                const decision = item.decision ? (text.decided[item.decision] || item.decision) : text.reportsNone;
-                return (
-                  <article className={`report-card l-${item.light || "amber"}`} key={item.id}>
-                    <div className="report-card-main">
-                      <div className="report-card-title">
-                        <KindBadge item={item} />
-                        <CodeMark light={item.light || "amber"} text={text} />
-                        <strong title={title}>{title}</strong>
-                      </div>
-                      <div className="report-meta">
-                        <span>{item.lines || 0} {text.lines}{item.waiting ? ` · ${item.waiting} ${text.waitingShort}` : ""}</span>
-                        {item.contractor_total != null ? (
-                          <span>{text.contractor}: <b><Amount value={item.contractor_total} /></b></span>
-                        ) : null}
-                        <span className={Number(item.deviation_pct) < 0 ? "risk-red" : ""}>{signed(item.deviation_pct)}</span>
-                        <span>{text.reportsDecision}: <b>{decision}</b></span>
-                      </div>
-                    </div>
-                    <div className="report-card-actions">
-                      {onOpen ? (
-                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpen(item.id)}>
-                          <ShieldCheck size={14} /> {text.nav.review}
-                        </button>
-                      ) : null}
-                      <div className="export-group" role="group" aria-label={text.exportLabel}>
-                        <span className="export-label" aria-hidden="true"><Download size={14} /></span>
-                        {["pdf", "xlsx", "docx", "csv"].map((fmt) => (
-                          <button key={fmt} type="button" disabled={busy === `${item.id}:${fmt}`} onClick={() => download(item, fmt)}>
-                            {busy === `${item.id}:${fmt}` ? "…" : fmt.toUpperCase()}
+          <div className={`reports-split${selectedId ? " is-open" : ""}${expanded ? " is-expanded" : ""}`}>
+            <div className="reports-list-pane">
+              {shown.length ? (
+                <div className="report-list">
+                  {shown.map((item) => {
+                    const title = lang === "az" ? item.title_az : item.title_en;
+                    const decision = item.decision ? (text.decided[item.decision] || item.decision) : text.reportsNone;
+                    const isSelected = selectedId === item.id;
+                    return (
+                      <article
+                        className={`report-card l-${item.light || "amber"}${isSelected ? " is-selected" : ""}`}
+                        key={item.id}
+                        onClick={(event) => {
+                          if (event.target.closest("button, a, input")) return;
+                          setSelectedId(item.id);
+                        }}
+                      >
+                        <div className="report-card-main">
+                          <div className="report-card-title">
+                            <KindBadge item={item} />
+                            <CodeMark light={item.light || "amber"} text={text} />
+                            <strong title={title}>{title}</strong>
+                          </div>
+                          <div className="report-meta">
+                            <span>{item.lines || 0} {text.lines}{item.waiting ? ` · ${item.waiting} ${text.waitingShort}` : ""}</span>
+                            {item.contractor_total != null ? (
+                              <span>{text.contractor}: <b><Amount value={item.contractor_total} /></b></span>
+                            ) : null}
+                            <span className={Number(item.deviation_pct) < 0 ? "risk-red" : ""}>{signed(item.deviation_pct)}</span>
+                            <span>{text.reportsDecision}: <b>{decision}</b></span>
+                          </div>
+                        </div>
+                        <div className="report-card-actions">
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isSelected ? "btn-soft-active" : "btn-ghost"}`}
+                            onClick={() => setSelectedId(item.id)}
+                          >
+                            <Eye size={14} /> {text.reportPreviewBtn}
                           </button>
-                        ))}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+                          <div className="export-group" role="group" aria-label={text.exportLabel}>
+                            <span className="export-label" aria-hidden="true"><Download size={14} /></span>
+                            {["pdf", "xlsx", "docx", "csv"].map((fmt) => (
+                              <button key={fmt} type="button" disabled={busy === `${item.id}:${fmt}`} onClick={() => download(item, fmt)}>
+                                {busy === `${item.id}:${fmt}` ? "…" : fmt.toUpperCase()}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : <div className="empty">{text.noFiles}</div>}
             </div>
-          ) : <div className="empty">{text.noFiles}</div>}
+
+            {selectedId ? (
+              <ReportPreviewPane
+                key={`${selectedId}-${lang}`}
+                projectId={selectedId}
+                summaryItem={selectedItem}
+                currentReview={review}
+                lang={lang}
+                onOpenReview={onOpen}
+                onDownload={download}
+                busyKey={busy}
+                expanded={expanded}
+                onToggleExpand={() => setExpanded((v) => !v)}
+                onClose={() => { setSelectedId(""); setExpanded(false); }}
+              />
+            ) : null}
+          </div>
         </>
       )}
     </div>

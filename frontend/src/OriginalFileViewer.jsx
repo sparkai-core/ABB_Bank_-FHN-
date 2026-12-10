@@ -18,7 +18,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { attachOriginalFile, getOriginalFile, getOriginalPreview } from "./engine/activeStore.js";
-import { findLineMatch, findReviewLineForRow } from "./engine/filePreview.js";
+import { buildLocalPreview, findLineMatch, findReviewLineForRow } from "./engine/filePreview.js";
 import { saveBlob } from "./api/client.js";
 
 const colLetter = (index) => {
@@ -180,7 +180,24 @@ export const OriginalFileViewer = ({
           }
           return;
         }
-        throw err;
+        // Fallback: if /file/preview is unavailable (e.g. older backend), fetch raw bytes and build preview locally
+        try {
+          const rawFallback = await getOriginalFile(review.id);
+          if (rawFallback?.bytes?.length) {
+            loadedPreview = await buildLocalPreview(rawFallback.filename || filename, rawFallback.bytes);
+          } else {
+            throw err;
+          }
+        } catch {
+          if (err?.status === 404) {
+            if (!signal.aborted) {
+              setNoFile(true);
+              setLoading(false);
+            }
+            return;
+          }
+          throw err;
+        }
       }
 
       if (signal.aborted) return;

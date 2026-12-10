@@ -10,7 +10,7 @@ const MARGIN = 32;
 const ink = rgb(0.06, 0.07, 0.09);
 const muted = rgb(0.38, 0.41, 0.46);
 const line = rgb(0.86, 0.88, 0.91);
-const brand = rgb(0.106, 0.388, 0.929);
+const brand = rgb(0.714, 0.114, 0.161);
 const soft = rgb(0.95, 0.96, 0.98);
 const flagColor = {
   under: rgb(0.75, 0.15, 0.1),
