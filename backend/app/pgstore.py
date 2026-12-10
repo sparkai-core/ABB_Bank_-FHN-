@@ -323,6 +323,10 @@ def ensure_known_profiles() -> int:
         from auth.users u
         where u.email is not null
           and not exists (select 1 from public.profiles p where p.id = u.id)
+          and not exists (
+            select 1 from public.audit_logs d
+            where d.action = 'user.delete' and d.entity_id = u.id::text
+          )
           and (
             exists (select 1 from public.estimates e where e.created_by::text = u.id::text)
             or exists (
@@ -383,6 +387,10 @@ def ensure_known_profiles() -> int:
         from auth.users u
         where u.email is not null
           and not exists (select 1 from public.profiles p where p.id = u.id)
+          and not exists (
+            select 1 from public.audit_logs d
+            where d.action = 'user.delete' and d.entity_id = u.id::text
+          )
           and (
             exists (select 1 from public.estimates e where e.created_by::text = u.id::text)
             or exists (
@@ -422,6 +430,10 @@ def restore_audited_logins() -> list[dict]:
                 select distinct on (entity_id) entity_id, detail
                 from public.audit_logs
                 where action = 'user.create' and coalesce(entity_id, '') <> ''
+                  and not exists (
+                    select 1 from public.audit_logs d
+                    where d.action = 'user.delete' and d.entity_id = audit_logs.entity_id
+                  )
                 order by entity_id, at desc
                 """
             )
@@ -515,6 +527,103 @@ def restore_audited_logins() -> list[dict]:
             created.append({"email": email, "name": name, "role": role, "temp_password": password})
         conn.commit()
     return created
+
+
+def purge_removed_files() -> None:
+    """Drop line rows and stored originals whose estimate is already gone."""
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                delete from public.estimate_lines l
+                where not exists (select 1 from public.estimates e where e.id = l.estimate_id)
+                """
+            )
+            cur.execute("SAVEPOINT leftover_files")
+            try:
+                cur.execute(
+                    """
+                    delete from public.files f
+                    where not exists (select 1 from public.estimates e where e.id = f.estimate_id)
+                    """
+                )
+                cur.execute("RELEASE SAVEPOINT leftover_files")
+            except Exception:
+                cur.execute("ROLLBACK TO SAVEPOINT leftover_files")
+            cur.execute("SAVEPOINT leftover_blobs")
+            try:
+                cur.execute(
+                    """
+                    delete from public.file_blobs b
+                    where split_part(b.path, '/', 1) <> ''
+                      and not exists (
+                        select 1 from public.estimates e
+                        where e.id::text = split_part(b.path, '/', 1)
+                      )
+                    """
+                )
+                cur.execute("RELEASE SAVEPOINT leftover_blobs")
+            except Exception:
+                cur.execute("ROLLBACK TO SAVEPOINT leftover_blobs")
+        conn.commit()
+
+
+def delete_login(user_id: str, actor_id: str, actor_email: str) -> str | None:
+    """Remove a login and its profile. Returns the email, or None when the account is already gone."""
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("select email, role from public.profiles where id = %s::uuid", (user_id,))
+            profile = cur.fetchone()
+            cur.execute("select email from auth.users where id = %s::uuid", (user_id,))
+            auth = cur.fetchone()
+            if not profile and not auth:
+                return None
+            email = (profile or auth)["email"]
+            role = profile["role"] if profile else ""
+            if role == "admin":
+                cur.execute(
+                    "select count(*) as n from public.profiles where role = 'admin' and id <> %s::uuid",
+                    (user_id,),
+                )
+                if cur.fetchone()["n"] == 0:
+                    raise ValueError("last-admin")
+            cur.execute(
+                "select id from public.profiles where role = 'admin' and id <> %s::uuid order by created_at limit 1",
+                (user_id,),
+            )
+            keeper = cur.fetchone()
+            if keeper:
+                cur.execute("SAVEPOINT reassign")
+                try:
+                    cur.execute(
+                        "update public.estimates set created_by = %s where created_by = %s::uuid",
+                        (keeper["id"], user_id),
+                    )
+                    cur.execute(
+                        "update public.profiles set created_by = %s where created_by = %s::uuid",
+                        (keeper["id"], user_id),
+                    )
+                    cur.execute("RELEASE SAVEPOINT reassign")
+                except Exception:
+                    cur.execute("ROLLBACK TO SAVEPOINT reassign")
+            cur.execute(
+                """
+                insert into public.audit_logs (actor, actor_email, action, entity, entity_id, detail)
+                values (%s, %s, 'user.delete', 'profile', %s, %s)
+                """,
+                (actor_id, actor_email, user_id, Json({"email": email})),
+            )
+            for table in ("sessions", "refresh_tokens", "mfa_factors", "one_time_tokens", "identities"):
+                cur.execute("SAVEPOINT extra")
+                try:
+                    cur.execute(f"delete from auth.{table} where user_id = %s::uuid", (user_id,))
+                    cur.execute("RELEASE SAVEPOINT extra")
+                except Exception:
+                    cur.execute("ROLLBACK TO SAVEPOINT extra")
+            cur.execute("delete from public.profiles where id = %s::uuid", (user_id,))
+            cur.execute("delete from auth.users where id = %s::uuid", (user_id,))
+        conn.commit()
+    return email
 
 
 def create_auth_user(email: str, password: str, metadata: dict | None = None) -> dict:

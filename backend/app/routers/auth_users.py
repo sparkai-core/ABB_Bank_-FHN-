@@ -133,6 +133,26 @@ async def update_user(user_id: str, patch: UserPatch, admin: CurrentUser = Depen
     return {"ok": True}
 
 
+@router.delete("/{user_id}")
+async def delete_user(user_id: str, admin: CurrentUser = Depends(require_admin)):
+    if user_id == admin.id:
+        raise HTTPException(400, "You cannot remove your own account")
+    if not supa._direct():
+        raise HTTPException(501, "Removing an account needs the direct database connection")
+    import asyncio
+    from app import pgstore
+    try:
+        email = await asyncio.to_thread(pgstore.delete_login, user_id, admin.id, admin.email)
+    except ValueError as err:
+        if str(err) == "last-admin":
+            raise HTTPException(400, "The last admin cannot be removed") from err
+        raise
+    if not email:
+        raise HTTPException(404, "User not found")
+    invalidate_profile(user_id)
+    return {"ok": True, "email": email}
+
+
 @router.post("/{user_id}/reset-password")
 async def reset_password(user_id: str, admin: CurrentUser = Depends(require_admin)):
     password = _temp_password()

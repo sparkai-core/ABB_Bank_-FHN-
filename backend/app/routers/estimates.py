@@ -292,7 +292,12 @@ async def edit_line(estimate_id: str, line_id: str, body: EditBody, user: Curren
 @router.delete("/{estimate_id}")
 async def remove(estimate_id: str, user: CurrentUser = Depends(require_editor)):
     await _owned(estimate_id, user)
+    await supa.db_delete("estimate_lines", {"estimate_id": f"eq.{estimate_id}"})
     await supa.db_delete("estimates", {"id": f"eq.{estimate_id}"})
+    if supa._direct():
+        import asyncio
+        from app import pgstore
+        await asyncio.to_thread(pgstore.purge_removed_files)
     service.invalidate_portfolio()
     await supa.audit(user.id, user.email, "estimate.delete", "estimate", estimate_id)
     return {"ok": True}
