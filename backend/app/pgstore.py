@@ -217,24 +217,34 @@ def insert(table: str, rows: dict | list, returning: bool = True) -> list[dict]:
         return []
     table_name = _ident(table)
     columns = [_ident(col) for col in payload[0].keys()]
-    values_sql = []
-    args = []
-    for row in payload:
-        placeholders = []
-        for col in columns:
-            adapted, token = _adapt(col, row.get(col))
-            placeholders.append(token)
-            if token == "%s":
-                args.append(adapted)
-        values_sql.append("(" + ", ".join(placeholders) + ")")
-    sql = f"insert into public.{table_name} ({', '.join(columns)}) values {', '.join(values_sql)}"
-    if returning:
-        sql += " returning *"
+    # Postgres allows at most 65535 parameters in one statement.
+    width = max(len(columns), 1)
+    chunk_size = max(1, min(len(payload), 50000 // width))
+
+    def _chunk_sql(chunk):
+        values_sql = []
+        args = []
+        for row in chunk:
+            placeholders = []
+            for col in columns:
+                adapted, token = _adapt(col, row.get(col))
+                placeholders.append(token)
+                if token == "%s":
+                    args.append(adapted)
+            values_sql.append("(" + ", ".join(placeholders) + ")")
+        sql = f"insert into public.{table_name} ({', '.join(columns)}) values {', '.join(values_sql)}"
+        if returning:
+            sql += " returning *"
+        return sql, args
 
     def _exec(conn):
+        out = []
         with conn.cursor() as cur:
-            cur.execute(sql, args)
-            out = _rows(cur) if returning else []
+            for start in range(0, len(payload), chunk_size):
+                sql, args = _chunk_sql(payload[start:start + chunk_size])
+                cur.execute(sql, args)
+                if returning:
+                    out.extend(_rows(cur))
         conn.commit()
         return out
 

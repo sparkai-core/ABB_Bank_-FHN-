@@ -119,7 +119,12 @@ async def upload(
 
     for line in built:
         line["estimate_id"] = estimate_id
-    await supa.db_insert("estimate_lines", built, returning=False)
+    try:
+        await supa.db_insert("estimate_lines", built, returning=False)
+    except Exception as err:
+        await supa.db_delete("estimate_lines", {"estimate_id": f"eq.{estimate_id}"})
+        await supa.db_delete("estimates", {"id": f"eq.{estimate_id}"})
+        raise HTTPException(500, "The lines were read, but they could not be saved. Upload the file again.") from err
     await service.recompute_estimate(estimate_id)
     await supa.audit(user.id, user.email, "estimate.upload", "estimate", estimate_id,
                      {"filename": file.filename, "lines": len(built)})
