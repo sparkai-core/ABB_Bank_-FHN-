@@ -47,19 +47,39 @@ def _norm_key(cell) -> str:
     return re.sub(r"\s+", " ", text.lower())
 
 
-def _field_of(cell) -> str:
+def _classify_header(cell):
+    """Return (field, score) for a header cell. Item numbers are not descriptions."""
     key = _norm_key(cell)
     if not key:
+        return None
+    if key in {"no", "no.", "n", "№", "#", "item no", "item no.", "sira", "sıra"} or re.fullmatch(r"(item\s*)?no\.?", key):
+        return ("num", 80)
+    if any(token in key for token in ("description", "name of work", "name of section", "işin adı", "işlərin adı", "наименование", "təsvir", "tesvir")):
+        return ("work", 90)
+    if key in {"name", "work", "iş", "ad"} or key.startswith("name "):
+        return ("work", 80)
+    if any(token in key for token in ("code", "kod", "şifr", "sifr", "шифр", "p&id", "pid", "desn")):
+        return ("code", 75)
+    if "unit" not in key and any(token in key for token in (
+        "total", "amount", "sum", "məbləğ", "mebleg", "cəmi", "cemi", "amt", "стоимость", "сумма", "всего",
+    )):
+        return ("amount", 80)
+    if any(token in key for token in ("price", "rate", "cost", "qiymət", "qiymet", "цена", "расценка")):
+        return ("rate", 70)
+    if key in {"unit", "vahid", "ed", "ед"} or "unit of measure" in key or "ölçü" in key or "olcu" in key or "единица" in key:
+        return ("unit", 70)
+    if any(token in key for token in ("qty", "quantity", "miqdar", "həcm", "hecm", "количество", "объем", "кол-во")):
+        return ("qty", 70)
+    if key == "item":
+        return ("work", 40)
+    return None
+
+
+def _field_of(cell) -> str:
+    hit = _classify_header(cell)
+    if not hit or hit[0] == "num":
         return ""
-    for field, names in ALIASES.items():
-        folded = {_norm_key(name) for name in names}
-        if key in folded:
-            return field
-    # Loose contains match for compound headers.
-    for field, names in ALIASES.items():
-        if any(_norm_key(name) in key for name in names if len(name) > 3):
-            return field
-    return ""
+    return hit[0]
 
 
 def _to_number(value):
@@ -409,11 +429,25 @@ def _detect_header(table):
 
 
 def _detect_columns(header_cells):
-    mapping = {}
+    best = {}
+    rates = []
     for column, cell in enumerate(header_cells or []):
-        field = _field_of(cell)
-        if field and field != "num" and field not in mapping:
-            mapping[field] = column
+        hit = _classify_header(cell)
+        if not hit:
+            continue
+        field, score = hit
+        if field == "num":
+            continue
+        if field == "rate":
+            rates.append(column)
+            continue
+        current = best.get(field)
+        if current is None or score > current[1]:
+            best[field] = (column, score)
+    mapping = {field: column for field, (column, _score) in best.items()}
+    if rates:
+        mapping["rates"] = rates
+        mapping["rate"] = rates[0]
     return mapping
 
 
@@ -446,7 +480,14 @@ def _rows_from_sheet(sheet: dict, header_at=None, header_map=None):
             work = at("work")
             unit = at("unit")
             qty = _to_number(at("qty"))
-            rate = _to_number(at("rate"))
+            rate_cols = header_map.get("rates") or ([] if "rate" not in header_map else [header_map["rate"]])
+            rate_parts = []
+            for col in rate_cols:
+                if col < len(cells):
+                    number = _to_number(cells[col])
+                    if number is not None:
+                        rate_parts.append(number)
+            rate = sum(rate_parts, Decimal("0")) if rate_parts else None
             amount = _to_number(at("amount"))
             code = at("code")
         else:
@@ -462,10 +503,14 @@ def _rows_from_sheet(sheet: dict, header_at=None, header_map=None):
         # Skip blank or literal header leftovers, not descriptions that merely contain "work".
         if not work or _norm_key(work) in {_norm_key(name) for name in ALIASES["work"]}:
             continue
-        # Skip obvious subtotal / section rows with no numbers.
+        # The numbered column-index row under a header (1, 2, 3, 4) is not a work item.
+        if re.fullmatch(r"\d{1,3}", work) and re.fullmatch(r"\d{1,3}", unit or ""):
+            continue
+        folded = _norm_key(work)
+        if re.search(r"(grand\s*total|\btotal\b|subtotal|yekun|итого|всего|cəmi|cemi)", folded):
+            continue
         if qty is None and rate is None and amount is None and not CODE_RE.search(work):
-            if re.search(r"(cəmi|cemi|yekun|итого|всего|total|subtotal)", work.lower()):
-                continue
+            continue
         if not code:
             found = CODE_RE.search(work)
             if found:
@@ -474,6 +519,8 @@ def _rows_from_sheet(sheet: dict, header_at=None, header_map=None):
             qty = Decimal("1")
         if amount is None and rate is not None:
             amount = rate * qty
+        elif rate is None and amount is not None and qty:
+            rate = amount / qty
 
         src_row = row_numbers[offset] if offset < len(row_numbers) else (offset + 1)
         meta = row_meta[offset] if offset < len(row_meta) else {}
@@ -494,14 +541,45 @@ def _rows_from_sheet(sheet: dict, header_at=None, header_map=None):
     return out
 
 
+def _sheet_is_cover(name: str) -> bool:
+    key = _norm_key(name)
+    return bool(re.search(r"(summary|obj\.?\s*est|consolidated|price schedule|title page)", key))
+
+
 def _pick_sheet(sheets):
-    """Choose the sheet/table that yields the most work lines."""
-    best_rows, best_sheet = [], None
+    """Keep every detail sheet. A cover or a short rollup is left out when a priced bill is present."""
+    parsed = []
     for sheet in sheets:
         rows = _rows_from_sheet(sheet)
-        if len(rows) > len(best_rows):
-            best_rows, best_sheet = rows, sheet
-    return best_sheet, best_rows
+        if rows:
+            parsed.append((sheet, rows))
+    if not parsed:
+        return None, []
+
+    def unit_ratio(rows):
+        return sum(1 for row in rows if str(row.get("unit") or "").strip()) / len(rows)
+
+    chosen = list(parsed)
+    if any(not _sheet_is_cover(sheet["name"]) for sheet, _rows in chosen):
+        chosen = [(sheet, rows) for sheet, rows in chosen if not _sheet_is_cover(sheet["name"])]
+    ratios = [unit_ratio(rows) for _sheet, rows in chosen]
+    if ratios and max(ratios) >= 0.45:
+        detailed = [(pair, ratio) for pair, ratio in zip(chosen, ratios) if ratio >= 0.25]
+        if detailed:
+            chosen = [pair for pair, _ratio in detailed]
+    if len(chosen) > 1:
+        biggest = max(len(rows) for _sheet, rows in chosen)
+        if biggest >= 80:
+            floor = max(8, int(biggest * 0.015))
+            reduced = [(sheet, rows) for sheet, rows in chosen if len(rows) >= floor]
+            if reduced:
+                chosen = reduced
+    if len(chosen) == 1:
+        return chosen[0]
+    merged = []
+    for _sheet, rows in chosen:
+        merged.extend(rows)
+    return {"name": ", ".join(sheet["name"] for sheet, _rows in chosen), "rows": []}, merged
 
 
 def _kind_of(filename: str) -> str:

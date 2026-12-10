@@ -326,7 +326,7 @@ async def build_lines(rows, norms) -> list[dict]:
             "contractor_rate": None if rate is None else str(rate),
             "contractor_amount": None if amount is None else str(amount),
             "part": item.get("part") or "",
-            "gap": rate is None,
+            "gap": rate is None and amount is None,
             "code": code,
         }
         if exact:
