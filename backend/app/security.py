@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import time
+
 from fastapi import Depends, Header, HTTPException, status
 
 from app import supa
+
+_profile_cache: dict[str, tuple[float, dict]] = {}
+_PROFILE_TTL = 30.0
+
+
+def invalidate_profile(user_id: str | None = None) -> None:
+    if user_id:
+        _profile_cache.pop(user_id, None)
+    else:
+        _profile_cache.clear()
 
 
 class CurrentUser:
@@ -39,10 +51,17 @@ async def current_user(authorization: str | None = Header(default=None)) -> Curr
     auth_user = await supa.verify_token(token)
     if not auth_user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
-    rows = await supa.db_select("profiles", {"id": f"eq.{auth_user['id']}", "select": "*"})
-    if not rows:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "No profile for this account")
-    profile = rows[0]
+    uid = auth_user["id"]
+    now = time.time()
+    cached = _profile_cache.get(uid)
+    if cached and cached[0] > now:
+        profile = cached[1]
+    else:
+        rows = await supa.db_select("profiles", {"id": f"eq.{uid}", "select": "*"})
+        if not rows:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "No profile for this account")
+        profile = rows[0]
+        _profile_cache[uid] = (now + _PROFILE_TTL, profile)
     if profile.get("status") != "active":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is disabled")
     return CurrentUser(auth_user, profile)

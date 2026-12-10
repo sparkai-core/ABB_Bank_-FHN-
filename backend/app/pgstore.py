@@ -7,8 +7,10 @@ the same way the service-role key would.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
+import queue
 from uuid import UUID
 
 from psycopg.types.json import Json
@@ -63,11 +65,96 @@ def _rows(cur) -> list[dict]:
     return [{k: _clean(v) for k, v in row.items()} for row in cur.fetchall()]
 
 
-def connect():
+_POOL_SIZE = 4
+_pool: queue.LifoQueue = queue.LifoQueue(maxsize=_POOL_SIZE)
+
+
+def _new_conn():
     import psycopg
     from psycopg.rows import dict_row
 
-    return psycopg.connect(get_settings().database_url, row_factory=dict_row, connect_timeout=15)
+    return psycopg.connect(
+        get_settings().database_url,
+        row_factory=dict_row,
+        connect_timeout=15,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=3,
+    )
+
+
+@contextmanager
+def connect():
+    conn = None
+    try:
+        while True:
+            try:
+                cand = _pool.get_nowait()
+            except queue.Empty:
+                break
+            if not cand.closed and not cand.broken:
+                conn = cand
+                break
+            try:
+                cand.close()
+            except Exception:
+                pass
+        if conn is None:
+            conn = _new_conn()
+        yield conn
+    except Exception:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if conn.closed or conn.broken:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conn = None
+        raise
+    finally:
+        if conn is not None:
+            if conn.closed or conn.broken:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                try:
+                    _pool.put_nowait(conn)
+                except queue.Full:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+
+def close_pool() -> None:
+    while True:
+        try:
+            conn = _pool.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _run_with_retry(fn):
+    import psycopg
+
+    for attempt in range(2):
+        try:
+            with connect() as conn:
+                return fn(conn)
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            if attempt == 1:
+                raise
 
 
 def _where(filters: dict) -> tuple[str, list]:
@@ -77,15 +164,24 @@ def _where(filters: dict) -> tuple[str, list]:
         if key in {"select", "order", "limit"}:
             continue
         text = str(raw)
-        if not text.startswith("eq."):
+        if text.startswith("eq."):
+            value: object = text[3:]
+            if value == "true":
+                value = True
+            elif value == "false":
+                value = False
+            clauses.append(f"{_ident(key)} = %s")
+            args.append(value)
+        elif text.startswith("in.(") and text.endswith(")"):
+            inner = text[4:-1].strip()
+            items = [item.strip().strip('"') for item in inner.split(",") if item.strip()]
+            if not items:
+                clauses.append("false")
+            else:
+                clauses.append(f"{_ident(key)} = any(%s)")
+                args.append(items)
+        else:
             raise ValueError(f"Unsupported filter {key}")
-        value: object = text[3:]
-        if value == "true":
-            value = True
-        elif value == "false":
-            value = False
-        clauses.append(f"{_ident(key)} = %s")
-        args.append(value)
     return (" where " + " and ".join(clauses)) if clauses else "", args
 
 
@@ -106,10 +202,13 @@ def select(table: str, params: dict | None = None) -> list[dict]:
     if params.get("limit"):
         sql += " limit %s"
         args.append(int(params["limit"]))
-    with connect() as conn:
+
+    def _exec(conn):
         with conn.cursor() as cur:
             cur.execute(sql, args)
             return _rows(cur)
+
+    return _run_with_retry(_exec)
 
 
 def insert(table: str, rows: dict | list, returning: bool = True) -> list[dict]:
@@ -131,12 +230,15 @@ def insert(table: str, rows: dict | list, returning: bool = True) -> list[dict]:
     sql = f"insert into public.{table_name} ({', '.join(columns)}) values {', '.join(values_sql)}"
     if returning:
         sql += " returning *"
-    with connect() as conn:
+
+    def _exec(conn):
         with conn.cursor() as cur:
             cur.execute(sql, args)
             out = _rows(cur) if returning else []
         conn.commit()
-    return out
+        return out
+
+    return _run_with_retry(_exec)
 
 
 def update(table: str, filters: dict, patch: dict, returning: bool = True) -> list[dict]:
@@ -151,26 +253,32 @@ def update(table: str, filters: dict, patch: dict, returning: bool = True) -> li
     sql = f"update public.{_ident(table)} set {', '.join(sets)}{where}"
     if returning:
         sql += " returning *"
-    with connect() as conn:
+
+    def _exec(conn):
         with conn.cursor() as cur:
             cur.execute(sql, args + where_args)
             out = _rows(cur) if returning else []
         conn.commit()
-    return out
+        return out
+
+    return _run_with_retry(_exec)
 
 
 def delete(table: str, filters: dict) -> None:
     where, args = _where(filters)
     if not where:
         raise ValueError("Refusing to delete without a filter")
-    with connect() as conn:
+
+    def _exec(conn):
         with conn.cursor() as cur:
             cur.execute(f"delete from public.{_ident(table)}{where}", args)
         conn.commit()
 
+    _run_with_retry(_exec)
+
 
 def save_blob(path: str, data: bytes, content_type: str) -> str:
-    with connect() as conn:
+    def _exec(conn):
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -181,14 +289,18 @@ def save_blob(path: str, data: bytes, content_type: str) -> str:
                 (path, data, content_type or "application/octet-stream"),
             )
         conn.commit()
-    return path
+        return path
+
+    return _run_with_retry(_exec)
 
 
 def load_blob(path: str) -> bytes:
-    with connect() as conn:
+    def _exec(conn):
         with conn.cursor() as cur:
             cur.execute("select content from public.file_blobs where path = %s", (path,))
-            row = cur.fetchone()
+            return cur.fetchone()
+
+    row = _run_with_retry(_exec)
     if not row:
         raise FileNotFoundError(path)
     content = row["content"]

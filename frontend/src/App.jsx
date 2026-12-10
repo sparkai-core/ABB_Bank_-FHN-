@@ -10,6 +10,7 @@ import {
   Cpu,
   Database,
   Download,
+  Eye,
   FileText,
   LayoutDashboard,
   Lock,
@@ -29,6 +30,7 @@ import {
   FileSpreadsheet,
   FolderKanban,
   GitCompare,
+  ClipboardCheck,
   LogOut,
   Mail,
   Settings,
@@ -50,6 +52,7 @@ import { detectColumns, headerSignature, parseSheet, saveLayout } from "./engine
 import { BASE_YEARS, DEFAULT_PREFS, OVERS, SEVERES, THEMES, UNDERS, YEARS, applyTheme, readPrefs, savePrefs } from "./engine/prefs.js";
 import {
   clearUploads,
+  clearStoreCaches,
   compareBoard,
   confirmLine,
   confirmMatches,
@@ -78,6 +81,7 @@ import {
   runAiMatch,
   searchNorms,
   setManualRate,
+  setOfflineFallback,
   usingCloudStore,
 } from "./engine/activeStore.js";
 
@@ -918,7 +922,13 @@ const Review = ({ lang, review, setReview }) => {
   const [showDoc, setShowDoc] = useState(() => hasOriginal && (typeof window === "undefined" || window.innerWidth >= 1040));
   const [docExpanded, setDocExpanded] = useState(false);
   const [selectedLineId, setSelectedLineId] = useState(() => review.lines?.[0]?.id || "");
+  const [selectSeq, setSelectSeq] = useState(0);
   const rowRefs = useRef({});
+  const focusLineInDoc = (lineId) => {
+    setShowDoc(true);
+    setSelectedLineId(lineId);
+    setSelectSeq((n) => n + 1);
+  };
   const PAGE = 200;
   const [limit, setLimit] = useState(PAGE);
   const name = (line) => (lang === "az" ? line.name_az : line.name_en);
@@ -1220,7 +1230,10 @@ const Review = ({ lang, review, setReview }) => {
                       else delete rowRefs.current[line.id];
                     }}
                     className={`review-row${line.included ? "" : " out"}${line.match === "needs_review" ? " needs" : ""}${selectedLine?.id === line.id ? " is-selected" : ""}`}
-                    onClick={() => setSelectedLineId(line.id)}
+                    onClick={(event) => {
+                      if (event.target.closest("button, input, textarea, select, a, label")) return;
+                      focusLineInDoc(line.id);
+                    }}
                   >
                     <td>
                       <div className="row-code-line">
@@ -1254,6 +1267,14 @@ const Review = ({ lang, review, setReview }) => {
                       ) : null}
                       {line.confirmed_by && !line.added_by ? <span className="row-note ok"><Check size={12} /> {line.confirmed_by}</span> : null}
                       <div className="row-actions-bar">
+                        <button
+                          type="button"
+                          className={`edit-btn${showDoc && selectedLine?.id === line.id ? " on" : ""}`}
+                          onClick={() => focusLineInDoc(line.id)}
+                          aria-label={text.docJump}
+                        >
+                          <Eye size={12} /> {text.docJump}
+                        </button>
                         <button
                           type="button"
                           className={`edit-btn${editing === line.id ? " on" : ""}`}
@@ -1414,6 +1435,7 @@ const Review = ({ lang, review, setReview }) => {
             key={review.id}
             review={review}
             selectedLine={selectedLine}
+            selectSeq={selectSeq}
             onSelectLine={handleSelectFromViewer}
             onClose={() => { setShowDoc(false); setDocExpanded(false); }}
             expanded={docExpanded}
@@ -2263,6 +2285,191 @@ const DatabasePage = ({ lang, onChange }) => {
   );
 };
 
+const ReportsPage = ({ lang, review, onOpen, onGo }) => {
+  const text = copy[lang];
+  const projects = useMemo(
+    () => [...(review.projects || [])].sort((a, b) => (Number(a.deviation_pct) || 0) - (Number(b.deviation_pct) || 0)),
+    [review.projects],
+  );
+  const [busy, setBusy] = useState("");
+  const [filter, setFilter] = useState("all"); // "all" | "decided" | "pending" | "red" | "amber" | "green"
+  const [query, setQuery] = useState("");
+  const cloud = usingCloudStore();
+
+  const counts = useMemo(() => ({
+    all: projects.length,
+    decided: projects.filter((p) => p.decision).length,
+    pending: projects.filter((p) => !p.decision).length,
+    red: projects.filter((p) => p.light === "red").length,
+    amber: projects.filter((p) => p.light === "amber").length,
+    green: projects.filter((p) => p.light === "green").length,
+  }), [projects]);
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return projects.filter((item) => {
+      if (filter === "decided" && !item.decision) return false;
+      if (filter === "pending" && item.decision) return false;
+      if ((filter === "red" || filter === "amber" || filter === "green") && item.light !== filter) return false;
+      if (q) {
+        const hay = `${item.title_en || ""} ${item.title_az || ""} ${item.decision || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [projects, filter, query]);
+
+  const download = async (item, fmt) => {
+    const key = `${item.id}:${fmt}`;
+    setBusy(key);
+    try {
+      if (cloud) {
+        const { downloadReport } = await import("./engine/activeStore.js");
+        await downloadReport(item.id, fmt, lang);
+      } else if (fmt === "csv") {
+        const base = String(item.title_en || "estimate").replace(/\.(csv|txt|xlsx?|xlsm|pdf|docx?)$/i, "");
+        downloadBlob(`${base} check.csv`, reportCsv(item.id), "text/csv;charset=utf-8");
+      } else if (fmt === "pdf") {
+        const snap = await openProject(item.id);
+        if (snap) {
+          const { downloadReportPdf } = await import("./engine/reportPdf.js");
+          await downloadReportPdf(snap, lang);
+        }
+      } else {
+        toast(text.apiDown);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : text.apiDown);
+    } finally {
+      setBusy((current) => (current === key ? "" : current));
+    }
+  };
+
+  const exportPortfolioCsv = () => {
+    const headers = ["file", "risk_code", "lines", "waiting", "contractor_total", "reference_total", "deviation_pct", "decision"];
+    const rows = shown.map((item) => [
+      lang === "az" ? item.title_az : item.title_en,
+      text.light[item.light || "amber"] || "",
+      item.lines ?? 0,
+      item.waiting ?? 0,
+      item.contractor_total ?? "",
+      item.reference_total ?? "",
+      item.deviation_pct ?? "",
+      item.decision || "pending",
+    ].map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","));
+    downloadBlob("portfolio-reports.csv", [headers.join(","), ...rows].join("\n"), "text/csv;charset=utf-8");
+    toast(text.reportsPortfolioExported);
+  };
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <h1>{text.nav.reports}</h1>
+          <p>{text.reportsLead}</p>
+        </div>
+        <div className="head-actions">
+          {shown.length ? (
+            <button type="button" className="btn btn-ghost" onClick={exportPortfolioCsv}>
+              <Download size={14} /> {text.reportsExportPortfolio}
+            </button>
+          ) : null}
+        </div>
+      </header>
+      {!projects.length ? (
+        <div className="empty-card">
+          <ClipboardCheck size={28} />
+          <h2>{text.reportsEmpty}</h2>
+          {onGo ? (
+            <button type="button" className="btn btn-primary" onClick={() => onGo("projects")}>
+              <Upload size={15} /> {text.upload}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          <section className="stats dash-kpis">
+            <div className="stat"><span>{text.filterAll}</span><strong>{counts.all}</strong></div>
+            <div className="stat"><span>{text.filterDone}</span><strong className="risk-green">{counts.decided}</strong></div>
+            <div className="stat"><span>{text.filterOpen}</span><strong>{counts.pending}</strong></div>
+            <div className="stat"><span>{text.light.red} · {text.lightNote.red}</span><strong className="risk-red">{counts.red}</strong></div>
+          </section>
+
+          <div className="filter-bar">
+            <div className="seg block wrap">
+              {[
+                ["all", text.filterAll, counts.all],
+                ["decided", text.filterDone, counts.decided],
+                ["pending", text.filterOpen, counts.pending],
+                ["red", text.light.red, counts.red],
+                ["amber", text.light.amber, counts.amber],
+                ["green", text.light.green, counts.green],
+              ].map(([id, label, n]) => (
+                <button key={id} type="button" className={filter === id ? "on" : ""} onClick={() => setFilter(id)}>
+                  {label} <em>{n}</em>
+                </button>
+              ))}
+            </div>
+            <div className="norm-filter">
+              <Search size={14} />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={text.filterProjects}
+                aria-label={text.filterProjects}
+              />
+            </div>
+          </div>
+
+          {shown.length ? (
+            <div className="report-list">
+              {shown.map((item) => {
+                const title = lang === "az" ? item.title_az : item.title_en;
+                const decision = item.decision ? (text.decided[item.decision] || item.decision) : text.reportsNone;
+                return (
+                  <article className={`report-card l-${item.light || "amber"}`} key={item.id}>
+                    <div className="report-card-main">
+                      <div className="report-card-title">
+                        <KindBadge item={item} />
+                        <CodeMark light={item.light || "amber"} text={text} />
+                        <strong title={title}>{title}</strong>
+                      </div>
+                      <div className="report-meta">
+                        <span>{item.lines || 0} {text.lines}{item.waiting ? ` · ${item.waiting} ${text.waitingShort}` : ""}</span>
+                        {item.contractor_total != null ? (
+                          <span>{text.contractor}: <b><Amount value={item.contractor_total} /></b></span>
+                        ) : null}
+                        <span className={Number(item.deviation_pct) < 0 ? "risk-red" : ""}>{signed(item.deviation_pct)}</span>
+                        <span>{text.reportsDecision}: <b>{decision}</b></span>
+                      </div>
+                    </div>
+                    <div className="report-card-actions">
+                      {onOpen ? (
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => onOpen(item.id)}>
+                          <ShieldCheck size={14} /> {text.nav.review}
+                        </button>
+                      ) : null}
+                      <div className="export-group" role="group" aria-label={text.exportLabel}>
+                        <span className="export-label" aria-hidden="true"><Download size={14} /></span>
+                        {["pdf", "xlsx", "docx", "csv"].map((fmt) => (
+                          <button key={fmt} type="button" disabled={busy === `${item.id}:${fmt}`} onClick={() => download(item, fmt)}>
+                            {busy === `${item.id}:${fmt}` ? "…" : fmt.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : <div className="empty">{text.noFiles}</div>}
+        </>
+      )}
+    </div>
+  );
+};
+
 const ComparePage = ({ lang, review, focusId = null, onOpen, onGo }) => {
   const text = copy[lang];
   const [loading, setLoading] = useState(() => usingCloudStore());
@@ -2402,7 +2609,15 @@ const ComparePage = ({ lang, review, focusId = null, onOpen, onGo }) => {
       </header>
 
       {loading ? (
-        <div className="empty"><span className="spinner dark" /></div>
+        <div className="compare-skeleton" aria-busy="true" aria-live="polite">
+          <p>{text.compareLoading}</p>
+          <div className="compare-cards">
+            {[0, 1, 2].map((n) => <div className="skeleton-card" key={n} />)}
+          </div>
+          <div className="skeleton-table">
+            {[0, 1, 2, 3, 4].map((n) => <div className="skeleton-row" key={n} />)}
+          </div>
+        </div>
       ) : files.length < 2 ? (
         <div className="empty-card">
           <GitCompare size={28} />
@@ -2482,15 +2697,16 @@ const ComparePage = ({ lang, review, focusId = null, onOpen, onGo }) => {
                   {text.compareWideSpread}
                 </button>
               </div>
-              <label className="search">
+              <div className="norm-filter">
                 <Search size={14} />
                 <input
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={text.searchPlaceholder}
+                  placeholder={text.compareSearchPh}
+                  aria-label={text.compareSearchPh}
                 />
-              </label>
+              </div>
             </div>
             <div className="compare-matrix-scroll">
               <table className="lines-table compare-matrix">
@@ -2879,8 +3095,8 @@ const nextCoach = (review, text, lang = "en") => {
   const file = projects.find((item) => item.decision) || projects[0];
   return {
     key: "report",
-    view: "review",
-    file,
+    view: "reports",
+    file: null,
     title: text.coach.report.title,
     body: text.coach.report.body(name(file)),
   };
@@ -2890,8 +3106,8 @@ const Coach = ({ lang, review, view, opened, onGo, onOpen, onDismiss }) => {
   const text = copy[lang];
   const step = nextCoach(review, text, lang);
   const here = step.file
-    ? opened === step.file.id && view === "review"
-    : view === "projects";
+    ? opened === step.file.id && view === step.view
+    : view === step.view;
   const go = () => {
     if (step.file) onOpen(step.file.id);
     else onGo(step.view);
@@ -3008,7 +3224,7 @@ const Journey = ({ text, projects, rows, onGo, onOpen }) => {
     match: { value: `${waiting} ${text.journeyWaiting}`, done: total > 0 && waiting === 0, act: () => (waitingFile && onOpen ? onOpen(waitingFile.id) : onGo("projects")) },
     check: { value: `${flagged} ${text.journeyFlags}`, done: total > 0 && waiting === 0 && !hasRiskyOpen, act: () => (riskyFile && onOpen ? onOpen(riskyFile.id) : onGo("projects")) },
     decide: { value: `${decided} / ${total} ${text.journeyDecided}`, done: total > 0 && decided === total, act: () => (openTarget && onOpen ? onOpen(openTarget.id) : onGo("projects")) },
-    report: { value: `${decided} ${text.journeyReady}`, done: total > 0 && decided === total, act: () => (decidedFile && onOpen ? onOpen(decidedFile.id) : onGo("projects")) },
+    report: { value: `${decided} ${text.journeyReady}`, done: total > 0 && decided === total, act: () => onGo("reports") },
   };
   const current = text.journey.findIndex((step) => !state[step.key].done);
   return (
@@ -3551,6 +3767,9 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           <button type="button" className={view === "compare" ? "active" : ""} onClick={() => open("compare")}>
             <GitCompare size={16} /> {text.nav.compare}
           </button>
+          <button type="button" className={view === "reports" ? "active" : ""} onClick={() => open("reports")}>
+            <ClipboardCheck size={16} /> {text.nav.reports}
+          </button>
           <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>
             <Database size={16} /> {text.nav.reference}
           </button>
@@ -3610,6 +3829,7 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             <button type="button" className={view === "dashboard" ? "active" : ""} onClick={() => open("dashboard")}>{text.nav.dashboard}</button>
             <button type="button" className={view === "projects" ? "active" : ""} onClick={() => open("projects")}>{text.nav.projects}</button>
             <button type="button" className={view === "compare" ? "active" : ""} onClick={() => open("compare")}>{text.nav.compare}</button>
+            <button type="button" className={view === "reports" ? "active" : ""} onClick={() => open("reports")}>{text.nav.reports}</button>
             {opened ? <button type="button" className={view === "review" ? "active" : ""} onClick={() => openFile(opened, "review")}>{text.nav.review}</button> : null}
             <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>{text.nav.database}</button>
             <button type="button" className={view === "analytics" ? "active" : ""} onClick={() => open("analytics")}>{text.nav.analytics}</button>
@@ -3675,6 +3895,7 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           ) : null}
           {opened && review.id === opened && view === "review" ? <Review key={review.id} lang={lang} review={review} setReview={setReview} /> : null}
           {view === "compare" ? <ComparePage lang={lang} review={review} focusId={compareFocus} onOpen={(projectId) => openFile(projectId, "review")} onGo={open} /> : null}
+          {view === "reports" ? <ReportsPage lang={lang} review={review} onOpen={(projectId) => openFile(projectId, "review")} onGo={open} /> : null}
           {view === "database" ? (
             <DatabasePage
               key={`db-${readPrefs().index}-${readPrefs().workType}-${bookVersion}`}
@@ -3733,6 +3954,8 @@ const App = () => {
     if (!user) return undefined;
     let alive = true;
     setBooting(true);
+    setOfflineFallback(false);
+    clearStoreCaches();
     const loadDesk = async () => {
       await initStore();
       if (usingCloudStore()) {
@@ -3770,10 +3993,21 @@ const App = () => {
         setReview(data);
         setBooting(false);
       })
-      .catch(async () => {
+      .catch(async (err) => {
         if (!alive) return;
+        if (err?.status === 401) {
+          logout();
+          setMode("login");
+          setReview(null);
+          setBooting(false);
+          setCurtain(false);
+          setAnimDone(false);
+          setUser(null);
+          return;
+        }
         try {
-          // Cloud API down: fall back to the local IndexedDB store so the UI still opens.
+          // Cloud API unreachable: switch activeStore to local IndexedDB consistently.
+          setOfflineFallback(true);
           const { snapshot: localSnapshot, initStore: localInit } = await import("./engine/store.js");
           await localInit();
           setReview(localSnapshot());
@@ -3790,6 +4024,8 @@ const App = () => {
   }, [user]);
 
   const leave = () => {
+    clearStoreCaches();
+    setOfflineFallback(false);
     logout();
     setMode("login");
     setReview(null);

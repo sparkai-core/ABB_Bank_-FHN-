@@ -3,7 +3,9 @@ import { apiConfigured } from "../api/client.js";
 import * as local from "./store.js";
 import * as remote from "./remoteStore.js";
 
-const useCloud = () => apiConfigured;
+let offlineFallback = false;
+export const setOfflineFallback = (flag) => { offlineFallback = Boolean(flag); };
+const useCloud = () => apiConfigured && !offlineFallback;
 
 const pick = (name) => async (...args) => {
   const mod = useCloud() ? remote : local;
@@ -47,3 +49,5 @@ export const downloadTemplate = (...args) => remote.downloadTemplate(...args);
 export const downloadReport = (...args) => remote.downloadReport(...args);
 export const getOriginalFile = (...args) => (useCloud() ? remote.getOriginalFile(...args) : local.getOriginalFile(...args));
 export const getOriginalPreview = (...args) => (useCloud() ? remote.getOriginalPreview(...args) : local.getOriginalPreview(...args));
+export const attachOriginalFile = (...args) => (useCloud() ? remote.attachOriginalFile(...args) : local.attachOriginalFile(...args));
+export const clearStoreCaches = () => { remote.invalidateCaches?.(); };

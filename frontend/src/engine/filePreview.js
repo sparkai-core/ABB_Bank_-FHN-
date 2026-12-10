@@ -300,19 +300,15 @@ export const findLineMatch = (line, allLines, preview, pdfPages = null) => {
         ? nums.findIndex((n) => Number(n) === Number(loc.row))
         : Number(loc.row) - 1;
       if (rIdx >= 0 && rIdx < (sheet.rows || []).length) {
-        const cells = sheet.rows[rIdx];
-        const joined = cells.join(" ");
-        if (scoreMatch(line, joined, cells) >= 18 || !normText(line.name_en || line.name_az)) {
-          return {
-            status: "found",
-            mode: "spreadsheet",
-            sheetIndex: sIdx,
-            sheetName: sheet.name,
-            rowIdx: rIdx,
-            rowNumber: nums[rIdx] ?? (rIdx + 1),
-            exact: true,
-          };
-        }
+        return {
+          status: "found",
+          mode: "spreadsheet",
+          sheetIndex: sIdx,
+          sheetName: sheet.name,
+          rowIdx: rIdx,
+          rowNumber: nums[rIdx] ?? (rIdx + 1),
+          exact: true,
+        };
       }
     }
   }

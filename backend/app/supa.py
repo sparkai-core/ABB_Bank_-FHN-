@@ -7,6 +7,7 @@ never trusted blindly.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -31,6 +32,9 @@ async def aclose() -> None:
     if _client is not None:
         await _client.aclose()
         _client = None
+    if _direct():
+        from app import pgstore
+        await asyncio.to_thread(pgstore.close_pool)
 
 
 def _service_headers(extra: dict | None = None) -> dict:
@@ -122,7 +126,7 @@ def _direct() -> bool:
 async def db_select(table: str, params: dict | None = None) -> list[dict]:
     if _direct():
         from app import pgstore
-        return pgstore.select(table, params)
+        return await asyncio.to_thread(pgstore.select, table, params)
     s = get_settings()
     resp = await client().get(f"{s.rest_url}/{table}", headers=_service_headers(), params=params or {})
     if resp.status_code != 200:
@@ -133,7 +137,7 @@ async def db_select(table: str, params: dict | None = None) -> list[dict]:
 async def db_insert(table: str, rows: Any, returning: bool = True) -> list[dict]:
     if _direct():
         from app import pgstore
-        return pgstore.insert(table, rows, returning)
+        return await asyncio.to_thread(pgstore.insert, table, rows, returning)
     s = get_settings()
     prefer = "return=representation" if returning else "return=minimal"
     resp = await client().post(
@@ -149,7 +153,7 @@ async def db_insert(table: str, rows: Any, returning: bool = True) -> list[dict]
 async def db_update(table: str, filters: dict, patch: dict, returning: bool = True) -> list[dict]:
     if _direct():
         from app import pgstore
-        return pgstore.update(table, filters, patch, returning)
+        return await asyncio.to_thread(pgstore.update, table, filters, patch, returning)
     s = get_settings()
     prefer = "return=representation" if returning else "return=minimal"
     resp = await client().patch(
@@ -166,7 +170,7 @@ async def db_update(table: str, filters: dict, patch: dict, returning: bool = Tr
 async def db_delete(table: str, filters: dict) -> None:
     if _direct():
         from app import pgstore
-        pgstore.delete(table, filters)
+        await asyncio.to_thread(pgstore.delete, table, filters)
         return
     s = get_settings()
     resp = await client().delete(f"{s.rest_url}/{table}", headers=_service_headers(), params=filters)
@@ -179,7 +183,7 @@ async def db_delete(table: str, filters: dict) -> None:
 async def storage_upload(path: str, data: bytes, content_type: str) -> str:
     if _direct():
         from app import pgstore
-        return pgstore.save_blob(path, data, content_type)
+        return await asyncio.to_thread(pgstore.save_blob, path, data, content_type)
     s = get_settings()
     resp = await client().post(
         f"{s.storage_url}/object/{s.storage_bucket}/{path}",
@@ -207,7 +211,7 @@ async def storage_signed_url(path: str, expires_in: int = 300) -> str:
 async def storage_download(path: str) -> bytes:
     if _direct():
         from app import pgstore
-        return pgstore.load_blob(path)
+        return await asyncio.to_thread(pgstore.load_blob, path)
     s = get_settings()
     resp = await client().get(
         f"{s.storage_url}/object/{s.storage_bucket}/{path}",

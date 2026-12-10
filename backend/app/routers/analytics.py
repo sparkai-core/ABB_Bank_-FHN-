@@ -16,12 +16,11 @@ router = APIRouter(prefix="/api", tags=["analytics"])
 
 @router.get("/analytics/overview")
 async def overview(user: CurrentUser = Depends(current_user)):
-    norms = await service.get_norms()
-    prefs = await service.get_prefs()
-    filters = {"select": "*", "order": "created_at.desc"}
-    if user.role != "admin":
-        filters["created_by"] = f"eq.{user.id}"
-    estimates = await supa.db_select("estimates", filters)
+    bundle = await service.get_portfolio(user)
+    norms = bundle["norms"]
+    prefs = bundle["prefs"]
+    estimates = bundle["estimates"]
+    lines_map = bundle["lines_map"]
 
     risk = Counter()
     status_mix = Counter()
@@ -32,7 +31,7 @@ async def overview(user: CurrentUser = Depends(current_user)):
     decided = 0
 
     for est in estimates:
-        lines = await supa.db_select("estimate_lines", {"estimate_id": f"eq.{est['id']}", "select": "*", "order": "line_no"})
+        lines = lines_map.get(str(est["id"]), [])
         presented = [present(row, norms.get(row.get("suggested_code") or ""), prefs) for row in lines]
         scored = score_lines(presented, prefs)
         risk[scored["light"]] += 1

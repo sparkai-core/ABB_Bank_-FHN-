@@ -266,7 +266,14 @@ const listProjects = () => state.order.map((projectId) => {
     },
     light: scored.light,
     deviation_pct: scored.deviation_pct,
+    contractor_total: scored.contractor_total,
+    reference_total: scored.reference_total,
+    sentence_en: scored.sentence_en,
+    sentence_az: scored.sentence_az,
     decision: project.decision?.choice || "",
+    decision_by: project.decision?.by || "",
+    decision_note: project.decision?.note || "",
+    has_file: Boolean(project.file?.bytes),
     active: projectId === state.active,
     createdAt: project.createdAt || 0,
   };
@@ -637,6 +644,16 @@ export const getOriginalPreview = async (projectId = state.active) => {
   if (!project?.file?.bytes) return null;
   const raw = project.file.bytes instanceof Uint8Array ? project.file.bytes : new Uint8Array(project.file.bytes);
   return buildLocalDocPreview(project.title_en || "estimate", raw);
+};
+
+export const attachOriginalFile = async (projectId = state.active, file) => {
+  const project = state.projects[projectId];
+  if (!project || !file) return null;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  project.file = { ...(project.file || {}), bytes };
+  state = { ...state, projects: { ...state.projects, [projectId]: project } };
+  persist();
+  return buildLocalDocPreview(file.name || project.title_en || "estimate", bytes);
 };
 
 // ---------- Analyst actions on lines. Every change keeps who did it and when. ----------

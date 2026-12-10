@@ -1,7 +1,24 @@
 /** Cloud-backed store matching the FastAPI routers contract. */
-import { api, apiConfigured, saveBlob } from "../api/client.js";
+import { api, apiConfigured, ApiError, saveBlob } from "../api/client.js";
 
 export const cloudReady = () => apiConfigured;
+
+const _previewCache = new Map();
+const _fileCache = new Map();
+let _compareCache = null;
+let _compareCacheAt = 0;
+
+export const invalidateCaches = (projectId = null) => {
+  _compareCache = null;
+  _compareCacheAt = 0;
+  if (projectId) {
+    _previewCache.delete(projectId);
+    _fileCache.delete(projectId);
+  } else {
+    _previewCache.clear();
+    _fileCache.clear();
+  }
+};
 
 export const initStore = async () => {};
 
@@ -41,34 +58,51 @@ export const uploadProject = async ({ filename, bytes, override = null }) => {
   const form = new FormData();
   form.append("file", new File([bytes], filename));
   if (override) form.append("override", JSON.stringify(override));
-  return api.post("/api/estimates", form);
+  const data = await api.post("/api/estimates", form);
+  invalidateCaches(data?.id);
+  return data;
 };
 
-export const confirmLine = async (lineId, code, projectId) =>
-  api.post(`/api/estimates/${projectId}/lines/${lineId}/confirm`, { code });
+export const confirmLine = async (lineId, code, projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/lines/${lineId}/confirm`, { code });
+};
 
-export const confirmMatches = async (minConfidence, projectId) =>
-  api.post(`/api/estimates/${projectId}/confirm-all`, { min_confidence: minConfidence });
+export const confirmMatches = async (minConfidence, projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/confirm-all`, { min_confidence: minConfidence });
+};
 
-export const confirmAll = async (projectId) =>
-  api.post(`/api/estimates/${projectId}/confirm-all`, { min_confidence: 0 });
+export const confirmAll = async (projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/confirm-all`, { min_confidence: 0 });
+};
 
-export const setManualRate = async (lineId, rate, reason, projectId) =>
-  api.post(`/api/estimates/${projectId}/lines/${lineId}/manual`, { rate: Number(rate), reason });
+export const setManualRate = async (lineId, rate, reason, projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/lines/${lineId}/manual`, { rate: Number(rate), reason });
+};
 
 export const clearManualRate = async () => null;
 
-export const editLine = async (lineId, patch, projectId) =>
-  api.post(`/api/estimates/${projectId}/lines/${lineId}/edit`, patch);
+export const editLine = async (lineId, patch, projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/lines/${lineId}/edit`, patch);
+};
 
-export const setGap = async (lineId, required, projectId) =>
-  api.post(`/api/estimates/${projectId}/lines/${lineId}/gap`, { required });
+export const setGap = async (lineId, required, projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/lines/${lineId}/gap`, { required });
+};
 
-export const decide = async (choice, note, projectId) =>
-  api.post(`/api/estimates/${projectId}/decision`, { choice, note });
+export const decide = async (choice, note, projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/decision`, { choice, note });
+};
 
 export const removeProject = async (projectId) => {
   await api.del(`/api/estimates/${projectId}`);
+  invalidateCaches(projectId);
   return snapshot();
 };
 
@@ -86,7 +120,7 @@ const mapPool = async (items, limit, worker) => {
   await Promise.all(runners);
 };
 
-export const extractedRows = async () => {
+const slowExtractedRows = async () => {
   const list = await api.get("/api/estimates");
   const rows = [];
   await mapPool(list.estimates || [], 3, async (item) => {
@@ -104,49 +138,25 @@ export const extractedRows = async () => {
   return rows;
 };
 
-export const compareBoard = async () => {
-  const list = await api.get("/api/estimates");
-  const files = [];
-  for (const item of list.estimates || []) {
-    const snap = await api.get(`/api/estimates/${item.id}`);
-    files.push({
-      id: item.id,
-      title_en: item.title_en,
-      title_az: item.title_az,
-      kind: item.kind,
-      score: snap.score,
-      lines: snap.lines,
-    });
+export const extractedRows = async () => {
+  try {
+    const data = await api.get("/api/estimates/lines");
+    if (Array.isArray(data?.lines)) return data.lines;
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 404) throw err;
   }
-  const grouped = new Map();
-  files.forEach((file) => {
-    file.lines.forEach((line) => {
-      if (!grouped.has(line.code)) {
-        grouped.set(line.code, {
-          code: line.code,
-          name_en: line.name_en,
-          name_az: line.name_az,
-          unit: line.unit,
-          reference_rate: Number(line.reference_rate),
-          offers: {},
-        });
-      }
-      grouped.get(line.code).offers[file.id] = {
-        rate: line.contractor_rate == null ? null : Number(line.contractor_rate),
-        deviation: line.deviation_pct,
-        flag: line.flag,
-      };
-    });
-  });
-  const rows = [...grouped.values()].map((row) => {
-    const rates = Object.values(row.offers).map((offer) => offer.rate).filter((rate) => rate != null);
-    const lowest = rates.length ? Math.min(...rates) : null;
-    const spread = rates.length > 1 && row.reference_rate
-      ? Number((((Math.max(...rates) - Math.min(...rates)) / row.reference_rate) * 100).toFixed(1))
-      : null;
-    return { ...row, lowest, spread };
-  }).sort((a, b) => (b.spread || 0) - (a.spread || 0));
-  return { files, rows };
+  return slowExtractedRows();
+};
+
+export const compareBoard = async (force = false) => {
+  const now = Date.now();
+  if (!force && _compareCache && now - _compareCacheAt < 30000) {
+    return _compareCache;
+  }
+  const board = await api.get("/api/estimates/compare");
+  _compareCache = board;
+  _compareCacheAt = Date.now();
+  return board;
 };
 
 export const reportCsv = async (projectId) => {
@@ -177,12 +187,14 @@ export const inspectBytes = async (filename, bytes) => {
   return api.post("/api/estimates/inspect", form);
 };
 
-export const rereadProject = async (projectId, override) =>
-  api.post(`/api/estimates/${projectId}/remap`, {
+export const rereadProject = async (projectId, override) => {
+  invalidateCaches(projectId);
+  return api.post(`/api/estimates/${projectId}/remap`, {
     header_at: override.headerAt ?? override.header_at,
     header_map: override.headerMap ?? override.header_map,
     sheet: override.sheet,
   });
+};
 
 let _normCache = null;
 let _normCacheAt = 0;
@@ -217,18 +229,37 @@ export const searchNorms = async (query, limit = 8) => {
     .map((item) => item.norm);
 };
 
-export const runAiMatch = async (projectId) => api.post(`/api/estimates/${projectId}/match`, {});
+export const runAiMatch = async (projectId) => {
+  invalidateCaches();
+  return api.post(`/api/estimates/${projectId}/match`, {});
+};
 
 export const hasFile = () => false;
 export const dedupeProjects = async () => snapshot();
 export const addLine = async () => null;
 export const removeLine = async () => null;
 
-export const getOriginalFile = async (projectId) => {
+export const getOriginalFile = async (projectId, force = false) => {
+  if (!force && _fileCache.has(projectId)) return _fileCache.get(projectId);
   const { blob, filename } = await api.download(`/api/estimates/${projectId}/file/content`);
   const bytes = new Uint8Array(await blob.arrayBuffer());
-  return { blob, bytes, filename, type: blob.type || "" };
+  const out = { blob, bytes, filename, type: blob.type || "" };
+  _fileCache.set(projectId, out);
+  return out;
 };
 
-export const getOriginalPreview = async (projectId) =>
-  api.get(`/api/estimates/${projectId}/file/preview`);
+export const getOriginalPreview = async (projectId, force = false) => {
+  if (!force && _previewCache.has(projectId)) return _previewCache.get(projectId);
+  const preview = await api.get(`/api/estimates/${projectId}/file/preview`);
+  _previewCache.set(projectId, preview);
+  return preview;
+};
+
+export const attachOriginalFile = async (projectId, file) => {
+  const form = new FormData();
+  form.append("file", file);
+  const preview = await api.post(`/api/estimates/${projectId}/file`, form);
+  invalidateCaches(projectId);
+  _previewCache.set(projectId, preview);
+  return preview;
+};

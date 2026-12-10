@@ -12,11 +12,12 @@ import {
   RefreshCw,
   Search,
   Table2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { getOriginalFile, getOriginalPreview } from "./engine/activeStore.js";
+import { attachOriginalFile, getOriginalFile, getOriginalPreview } from "./engine/activeStore.js";
 import { findLineMatch, findReviewLineForRow } from "./engine/filePreview.js";
 import { saveBlob } from "./api/client.js";
 
@@ -96,6 +97,7 @@ const extractPageLines = async (page, pageNo) => {
 export const OriginalFileViewer = ({
   review,
   selectedLine,
+  selectSeq = 0,
   onSelectLine,
   onClose,
   expanded = false,
@@ -110,6 +112,7 @@ export const OriginalFileViewer = ({
   const [sheetRowLimit, setSheetRowLimit] = useState(INITIAL_SHEET_ROWS);
   const [docSearch, setDocSearch] = useState("");
   const [jumpSeq, setJumpSeq] = useState(0);
+  const [flashing, setFlashing] = useState(false);
 
   // PDF visual canvas state
   const [pdfDoc, setPdfDoc] = useState(null);
@@ -170,7 +173,7 @@ export const OriginalFileViewer = ({
       try {
         loadedPreview = await getOriginalPreview(review.id);
       } catch (err) {
-        if (err?.status === 404) {
+        if (err?.status === 404 && /original|storage|stored/i.test(err.message || "")) {
           if (!signal.aborted) {
             setNoFile(true);
             setLoading(false);
@@ -337,14 +340,35 @@ export const OriginalFileViewer = ({
     };
   }, [pdfDoc, pdfPage, pdfZoom, containerWidth, isPdf, pdfViewMode, text.docPdfFallback]);
 
-  // Smooth scroll highlighted element into view
+  // Scroll the original-file pane itself, centering the highlighted row smoothly + flash pulse.
+  const scrollToHighlight = useCallback(() => {
+    const node = highlightRef.current;
+    const scroller = bodyRef.current;
+    if (!node || !scroller) return;
+    const nodeRect = node.getBoundingClientRect();
+    const box = scroller.getBoundingClientRect();
+    const top = nodeRect.top - box.top + scroller.scrollTop - (scroller.clientHeight * 0.42) + (nodeRect.height / 2);
+    scroller.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  }, []);
+
   useEffect(() => {
-    if (!match || match.status !== "found") return;
-    const timer = window.setTimeout(() => {
-      highlightRef.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
-    }, 60);
-    return () => window.clearTimeout(timer);
-  }, [match, activeSheet, pdfPage, pdfViewport, jumpSeq]);
+    if (!match || match.status !== "found") return undefined;
+    setFlashing(true);
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        scrollToHighlight();
+      });
+    });
+    const backup = window.setTimeout(() => scrollToHighlight(), 130);
+    const stopFlash = window.setTimeout(() => setFlashing(false), 720);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(backup);
+      window.clearTimeout(stopFlash);
+    };
+  }, [match, activeSheet, pdfPage, pdfViewport, selectSeq, jumpSeq, sheetRowLimit, scrollToHighlight]);
 
   // Compute CSS rectangle for PDF highlight overlay
   const pdfHighlightStyle = useMemo(() => {
@@ -594,15 +618,47 @@ export const OriginalFileViewer = ({
 
       <div className="doc-body" ref={bodyRef}>
         {loading ? (
-          <div className="doc-state">
-            <span className="spinner dark" />
-            <p>{text.docLoading}</p>
+          <div className="doc-skeleton" aria-busy="true" aria-label={text.docLoading}>
+            <div className="skel-bar w-60" />
+            <div className="skel-table">
+              {Array.from({ length: 10 }, (_, idx) => (
+                <div className="skel-row" key={idx}>
+                  <span className="skel-cell w-10" />
+                  <span className="skel-cell w-50" />
+                  <span className="skel-cell w-20" />
+                  <span className="skel-cell w-20" />
+                </div>
+              ))}
+            </div>
           </div>
         ) : noFile ? (
           <div className="doc-state">
             <FileText size={26} />
             <strong>{text.docUnavailableTitle}</strong>
             <p>{review?.source === "sample" ? text.docSampleNote : text.docUnavailableNote}</p>
+            {review?.source !== "sample" && review?.id ? (
+              <label className="btn btn-primary doc-attach">
+                <Upload size={14} /> {text.docAttach}
+                <input
+                  type="file"
+                  accept=".xlsx,.xlsm,.xls,.csv,.txt,.pdf,.docx"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    setLoading(true);
+                    setError("");
+                    try {
+                      await attachOriginalFile(review.id, file);
+                      await loadDocument(new AbortController().signal);
+                    } catch (err) {
+                      setLoading(false);
+                      setError(err instanceof Error ? err.message : text.docLoadError);
+                    }
+                  }}
+                />
+              </label>
+            ) : null}
           </div>
         ) : error ? (
           <div className="doc-state is-error">
@@ -640,7 +696,7 @@ export const OriginalFileViewer = ({
                 {pdfHighlightStyle ? (
                   <div
                     ref={highlightRef}
-                    className="doc-pdf-highlight"
+                    className={`doc-pdf-highlight${flashing ? " is-flash" : ""}`}
                     style={pdfHighlightStyle}
                     title={selectedLine?.name_en || selectedLine?.name_az || ""}
                   />
@@ -659,7 +715,7 @@ export const OriginalFileViewer = ({
                   <p
                     key={`p-${bIdx}`}
                     ref={isHit ? highlightRef : null}
-                    className={`doc-para${isHeading ? " is-heading" : ""}${isHit ? " is-highlight" : ""}${isSearchHit ? " is-search" : ""}`}
+                    className={`doc-para${isHeading ? " is-heading" : ""}${isHit ? ` is-highlight${flashing ? " is-flash" : ""}` : ""}${isSearchHit ? " is-search" : ""}`}
                     onClick={() => handleSourceRowClick({ rowNumber: blk.index, text: blk.text })}
                   >
                     {blk.text}
@@ -677,7 +733,7 @@ export const OriginalFileViewer = ({
                           <tr
                             key={`r-${rIdx}`}
                             ref={isHit ? highlightRef : null}
-                            className={`${rIdx === 0 ? "is-header" : ""}${isHit ? " is-highlight" : ""}${isSearchHit ? " is-search" : ""}`}
+                            className={`${rIdx === 0 ? "is-header" : ""}${isHit ? ` is-highlight${flashing ? " is-flash" : ""}` : ""}${isSearchHit ? " is-search" : ""}`}
                             onClick={() => handleSourceRowClick({ tableIndex: blk.table_index, rowNumber: r.row_index, cells: r.cells })}
                           >
                             <td className="doc-rownum">{r.row_index}</td>
@@ -700,7 +756,7 @@ export const OriginalFileViewer = ({
                 <div
                   key={entry.number}
                   ref={isHit ? highlightRef : null}
-                  className={`doc-text-line${isHit ? " is-highlight" : ""}${isSearchHit ? " is-search" : ""}`}
+                  className={`doc-text-line${isHit ? ` is-highlight${flashing ? " is-flash" : ""}` : ""}${isSearchHit ? " is-search" : ""}`}
                   onClick={() => handleSourceRowClick({ rowNumber: entry.number, text: entry.text })}
                 >
                   <span className="doc-rownum">{entry.number}</span>
@@ -733,7 +789,7 @@ export const OriginalFileViewer = ({
                     <tr
                       key={`sr-${rIdx}`}
                       ref={isHit ? highlightRef : null}
-                      className={`${isHeader ? "is-header" : ""}${isHit ? " is-highlight" : ""}${isSearchHit ? " is-search" : ""}`}
+                      className={`${isHeader ? "is-header" : ""}${isHit ? ` is-highlight${flashing ? " is-flash" : ""}` : ""}${isSearchHit ? " is-search" : ""}`}
                       onClick={() => handleSourceRowClick({ sheetName: currentSheet.name, rowNumber: rowNum, cells })}
                     >
                       <td className="doc-rownum">{rowNum}</td>

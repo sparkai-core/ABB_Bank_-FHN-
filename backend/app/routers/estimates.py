@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -36,6 +37,16 @@ async def _owned(estimate_id: str, user: CurrentUser) -> dict:
 @router.get("")
 async def list_all(user: CurrentUser = Depends(current_user)):
     return {"estimates": await service.list_estimates(user)}
+
+
+@router.get("/compare")
+async def compare_all(user: CurrentUser = Depends(current_user)):
+    return await service.compare_board(user)
+
+
+@router.get("/lines")
+async def all_lines(user: CurrentUser = Depends(current_user)):
+    return {"lines": await service.desk_lines(user)}
 
 
 @router.get("/{estimate_id}")
@@ -98,11 +109,13 @@ async def upload(
     estimate_id = estimate["id"]
 
     try:
-        path = f"{estimate_id}/{file.filename or 'estimate'}"
+        storage_name = _storage_filename(file.filename or "estimate")
+        path = f"{estimate_id}/{storage_name}"
         await supa.storage_upload(path, data, file.content_type or "application/octet-stream")
         await supa.db_update("estimates", {"id": f"eq.{estimate_id}"}, {"file_path": path}, returning=False)
-    except supa.SupabaseError:
-        pass  # Parsing already succeeded; a storage hiccup must not lose the estimate.
+    except Exception as err:
+        await supa.db_delete("estimates", {"id": f"eq.{estimate_id}"})
+        raise HTTPException(502, "The file was read, but the original could not be stored. Upload it again.") from err
 
     for line in built:
         line["estimate_id"] = estimate_id
@@ -219,6 +232,7 @@ async def decide(estimate_id: str, body: DecisionBody, user: CurrentUser = Depen
     await supa.db_update("estimates", {"id": f"eq.{estimate_id}"},
                          {"decision": decision, "status": "decided", "updated_at": "now()"}, returning=False)
     await supa.audit(user.id, user.email, "estimate.decision", "estimate", estimate_id, {"choice": body.choice})
+    service.invalidate_portfolio()
     return await service.snapshot(estimate_id, user)
 
 
@@ -279,6 +293,7 @@ async def edit_line(estimate_id: str, line_id: str, body: EditBody, user: Curren
 async def remove(estimate_id: str, user: CurrentUser = Depends(require_editor)):
     await _owned(estimate_id, user)
     await supa.db_delete("estimates", {"id": f"eq.{estimate_id}"})
+    service.invalidate_portfolio()
     await supa.audit(user.id, user.email, "estimate.delete", "estimate", estimate_id)
     return {"ok": True}
 
@@ -294,9 +309,21 @@ _MIME_BY_EXT = {
 }
 
 
-def _safe_filename(name: str) -> str:
-    cleaned = re.sub(r'["\\\r\n]+', "", str(name or "estimate")).strip()
-    return cleaned or "estimate"
+def _storage_filename(name: str) -> str:
+    raw = str(name or "estimate").strip()
+    stem, dot, ext = raw.rpartition(".")
+    if not dot:
+        stem, ext = raw, ""
+    clean_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_-") or "estimate"
+    clean_ext = re.sub(r"[^A-Za-z0-9]+", "", ext).lower()
+    return f"{clean_stem}.{clean_ext}" if clean_ext else clean_stem
+
+
+def _content_disposition(name: str) -> str:
+    raw = re.sub(r'["\\\r\n]+', "", str(name or "estimate")).strip() or "estimate"
+    ascii_fallback = _storage_filename(raw)
+    encoded = quote(raw, safe="")
+    return f'inline; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 async def _load_stored_file(estimate_id: str, user: CurrentUser) -> tuple[str, bytes]:
@@ -331,17 +358,41 @@ async def file_url(estimate_id: str, user: CurrentUser = Depends(current_user)):
     return {"url": await supa.storage_signed_url(path)}
 
 
+@router.post("/{estimate_id}/file")
+async def attach_file(
+    estimate_id: str,
+    file: UploadFile = File(...),
+    user: CurrentUser = Depends(require_editor),
+):
+    await _owned(estimate_id, user)
+    settings = get_settings()
+    ext = _ext(file.filename or "")
+    if ext and ext not in _ALLOWED_EXT:
+        raise HTTPException(400, "Use a CSV, Excel, PDF, Word or text file.")
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "The file is empty.")
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, f"The file is larger than {settings.max_upload_mb} MB.")
+    storage_name = _storage_filename(file.filename or "estimate")
+    path = f"{estimate_id}/{storage_name}"
+    await supa.storage_upload(path, data, file.content_type or "application/octet-stream")
+    await supa.db_update("estimates", {"id": f"eq.{estimate_id}"}, {"file_path": path, "updated_at": "now()"}, returning=False)
+    service.invalidate_portfolio()
+    await supa.audit(user.id, user.email, "estimate.attach_file", "estimate", estimate_id, {"filename": file.filename})
+    return parsing.preview_file(file.filename or "estimate", data)
+
+
 @router.get("/{estimate_id}/file/content")
 async def file_content(estimate_id: str, user: CurrentUser = Depends(current_user)):
     title, data = await _load_stored_file(estimate_id, user)
     ext = _ext(title)
     media_type = _MIME_BY_EXT.get(ext) or mimetypes.guess_type(title)[0] or "application/octet-stream"
-    safe = _safe_filename(title)
     return Response(
         content=data,
         media_type=media_type,
         headers={
-            "Content-Disposition": f'inline; filename="{safe}"',
+            "Content-Disposition": _content_disposition(title),
             "Cache-Control": "private, max-age=300",
         },
     )

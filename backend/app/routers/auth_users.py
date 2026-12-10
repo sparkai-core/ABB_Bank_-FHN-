@@ -7,8 +7,8 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 
-from app import supa
-from app.security import CurrentUser, current_user, require_admin
+from app import service, supa
+from app.security import CurrentUser, current_user, invalidate_profile, require_admin
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -47,6 +47,7 @@ async def me(user: CurrentUser = Depends(current_user)):
 @router.patch("/me")
 async def update_me(patch: NamePatch, user: CurrentUser = Depends(current_user)):
     await supa.db_update("profiles", {"id": f"eq.{user.id}"}, {"name": patch.name, "updated_at": "now()"}, returning=False)
+    invalidate_profile(user.id)
     await supa.audit(user.id, user.email, "profile.rename", "profile", user.id, {"name": patch.name})
     return {"ok": True}
 
@@ -55,6 +56,7 @@ async def update_me(patch: NamePatch, user: CurrentUser = Depends(current_user))
 async def complete_reset(user: CurrentUser = Depends(current_user)):
     """Called after the user sets a new password via Supabase on first login."""
     await supa.db_update("profiles", {"id": f"eq.{user.id}"}, {"must_reset": False, "updated_at": "now()"}, returning=False)
+    invalidate_profile(user.id)
     await supa.audit(user.id, user.email, "profile.reset_password", "profile", user.id)
     return {"ok": True}
 
@@ -108,6 +110,8 @@ async def update_user(user_id: str, patch: UserPatch, admin: CurrentUser = Depen
         raise HTTPException(400, "You cannot lock yourself out")
     changes["updated_at"] = "now()"
     await supa.db_update("profiles", {"id": f"eq.{user_id}"}, changes, returning=False)
+    invalidate_profile(user_id)
+    service.invalidate_portfolio()
     await supa.audit(admin.id, admin.email, "user.update", "profile", user_id, changes)
     return {"ok": True}
 
@@ -120,5 +124,6 @@ async def reset_password(user_id: str, admin: CurrentUser = Depends(require_admi
     except supa.SupabaseError:
         raise HTTPException(502, "Could not reset the password")
     await supa.db_update("profiles", {"id": f"eq.{user_id}"}, {"must_reset": True, "updated_at": "now()"}, returning=False)
+    invalidate_profile(user_id)
     await supa.audit(admin.id, admin.email, "user.reset_password", "profile", user_id)
     return {"temp_password": password}
