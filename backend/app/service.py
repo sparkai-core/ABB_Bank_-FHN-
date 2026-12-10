@@ -91,6 +91,13 @@ async def snapshot(estimate_id: str, user) -> dict | None:
     prefs = await get_prefs()
     lines = await supa.db_select("estimate_lines", {"estimate_id": f"eq.{estimate_id}", "select": "*", "order": "line_no"})
     presented = await _present_lines(lines, norms, prefs)
+    line_map = (est.get("reading") or {}).get("line_map") if isinstance(est.get("reading"), dict) else None
+    if isinstance(line_map, list):
+        for idx, item in enumerate(presented):
+            raw_no = lines[idx].get("line_no") if idx < len(lines) else None
+            map_idx = (int(raw_no) - 1) if raw_no else idx
+            if 0 <= map_idx < len(line_map) and isinstance(line_map[map_idx], dict):
+                item["source_loc"] = line_map[map_idx]
     scored = score_lines(presented, prefs)
     return {
         "id": est["id"],
@@ -110,6 +117,7 @@ async def snapshot(estimate_id: str, user) -> dict | None:
         "reading": est.get("reading"),
         "projects": await list_estimates(user),
         "scope": [],
+        "has_file": bool(est.get("file_path")),
         "can_remap": bool(est.get("file_path")),
         "norm_choices": [
             {"code": n["code"], "name_az": n["name_az"], "name_en": n["name_en"], "unit": n["unit"]}

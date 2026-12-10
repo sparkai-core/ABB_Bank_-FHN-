@@ -223,3 +223,12 @@ export const hasFile = () => false;
 export const dedupeProjects = async () => snapshot();
 export const addLine = async () => null;
 export const removeLine = async () => null;
+
+export const getOriginalFile = async (projectId) => {
+  const { blob, filename } = await api.download(`/api/estimates/${projectId}/file/content`);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  return { blob, bytes, filename, type: blob.type || "" };
+};
+
+export const getOriginalPreview = async (projectId) =>
+  api.get(`/api/estimates/${projectId}/file/preview`);

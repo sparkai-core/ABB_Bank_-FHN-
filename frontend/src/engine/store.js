@@ -11,7 +11,7 @@ import {
 } from "./catalog.js";
 import { money, percent, rateParts } from "./pricing.js";
 import { scoreLines } from "./scoring.js";
-import { inspectFile, readFile } from "./extract.js";
+import { inspectFile, readFile, buildLocalDocPreview } from "./extract.js";
 import { prefsVersion, readPrefs } from "./prefs.js";
 import { idbGet, idbSet } from "./idb.js";
 import { desnFor } from "./desn.js";
@@ -241,6 +241,7 @@ const present = (row) => {
     coded: Boolean(row.coded),
     included: Boolean(row.included && row.match === "confirmed"),
     gap: Boolean(row.gap),
+    source_loc: row.source_loc || null,
     desn: desnFor(row.suggested_code, row.source_name || norm?.name_en || ""),
   };
 };
@@ -295,6 +296,7 @@ export const snapshot = (projectId = state.active) => {
     decision: project.decision,
     scope: readPrefs().scopeOn === false ? [] : scopeMissing(project.lines),
     reading: project.reading || null,
+    has_file: Boolean(project.file?.bytes),
     can_remap: Boolean(project.file?.bytes),
     norm_choices: listNorms().map((norm) => ({
       code: norm.code,
@@ -509,6 +511,7 @@ export const uploadProject = async ({ filename, content, bytes, override = null 
         unit: item.unit || "",
         part: item.part || "",
         unit_note: item.unit_note || "",
+        source_loc: item.source_row != null ? { sheet: item.source_sheet || "", row: item.source_row } : null,
       };
     }
     const { norm, score } = suggest(item.name);
@@ -527,6 +530,7 @@ export const uploadProject = async ({ filename, content, bytes, override = null 
       unit: item.unit || "",
       part: item.part || "",
       unit_note: item.unit_note || "",
+      source_loc: item.source_row != null ? { sheet: item.source_sheet || "", row: item.source_row } : null,
     };
   });
   const existingId = state.order.find((id) => state.projects[id]?.title_en === filename);
@@ -618,6 +622,21 @@ export const rereadProject = async (projectId, override) => {
   const project = state.projects[projectId];
   if (!project?.file?.bytes) return null;
   return uploadProject({ filename: project.title_en, bytes: project.file.bytes, override });
+};
+
+export const getOriginalFile = async (projectId = state.active) => {
+  const project = state.projects[projectId];
+  if (!project?.file?.bytes) return null;
+  const raw = project.file.bytes instanceof Uint8Array ? project.file.bytes : new Uint8Array(project.file.bytes);
+  const blob = new Blob([raw]);
+  return { blob, bytes: raw, filename: project.title_en || "estimate", type: "" };
+};
+
+export const getOriginalPreview = async (projectId = state.active) => {
+  const project = state.projects[projectId];
+  if (!project?.file?.bytes) return null;
+  const raw = project.file.bytes instanceof Uint8Array ? project.file.bytes : new Uint8Array(project.file.bytes);
+  return buildLocalDocPreview(project.title_en || "estimate", raw);
 };
 
 // ---------- Analyst actions on lines. Every change keeps who did it and when. ----------

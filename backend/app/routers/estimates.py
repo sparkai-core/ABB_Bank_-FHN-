@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+import re
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app import service, supa
@@ -280,6 +283,39 @@ async def remove(estimate_id: str, user: CurrentUser = Depends(require_editor)):
     return {"ok": True}
 
 
+_MIME_BY_EXT = {
+    "pdf": "application/pdf",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "xls": "application/vnd.ms-excel",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "csv": "text/csv; charset=utf-8",
+    "txt": "text/plain; charset=utf-8",
+}
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'["\\\r\n]+', "", str(name or "estimate")).strip()
+    return cleaned or "estimate"
+
+
+async def _load_stored_file(estimate_id: str, user: CurrentUser) -> tuple[str, bytes]:
+    rows = await supa.db_select("estimates", {"id": f"eq.{estimate_id}", "select": "title,file_path,created_by"})
+    if not rows:
+        raise HTTPException(404, "Estimate not found")
+    est = rows[0]
+    if user.role != "admin" and est.get("created_by") != user.id:
+        raise HTTPException(403, "You cannot access this estimate")
+    path = est.get("file_path")
+    if not path:
+        raise HTTPException(404, "No original file stored")
+    try:
+        data = await supa.storage_download(path)
+    except (FileNotFoundError, supa.SupabaseError):
+        raise HTTPException(404, "Original file could not be loaded from storage")
+    return est.get("title") or "estimate", data
+
+
 @router.get("/{estimate_id}/file")
 async def file_url(estimate_id: str, user: CurrentUser = Depends(current_user)):
     rows = await supa.db_select("estimates", {"id": f"eq.{estimate_id}", "select": "file_path,created_by"})
@@ -290,4 +326,72 @@ async def file_url(estimate_id: str, user: CurrentUser = Depends(current_user)):
     path = rows[0].get("file_path")
     if not path:
         raise HTTPException(404, "No original file stored")
+    if supa._direct():
+        return {"url": f"/api/estimates/{estimate_id}/file/content"}
     return {"url": await supa.storage_signed_url(path)}
+
+
+@router.get("/{estimate_id}/file/content")
+async def file_content(estimate_id: str, user: CurrentUser = Depends(current_user)):
+    title, data = await _load_stored_file(estimate_id, user)
+    ext = _ext(title)
+    media_type = _MIME_BY_EXT.get(ext) or mimetypes.guess_type(title)[0] or "application/octet-stream"
+    safe = _safe_filename(title)
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{safe}"',
+            "Cache-Control": "private, max-age=300",
+        },
+    )
+
+
+@router.get("/{estimate_id}/file/preview")
+async def file_preview(estimate_id: str, user: CurrentUser = Depends(current_user)):
+    title, data = await _load_stored_file(estimate_id, user)
+    try:
+        return parsing.preview_file(title, data)
+    except parsing.ReadError as err:
+        raise HTTPException(400, str(err))
+
+
+@router.post("/{estimate_id}/inspect-stored")
+async def inspect_stored(estimate_id: str, user: CurrentUser = Depends(require_editor)):
+    title, data = await _load_stored_file(estimate_id, user)
+    try:
+        return parsing.inspect_file(title, data)
+    except parsing.ReadError as err:
+        raise HTTPException(400, str(err))
+
+
+class RemapBody(BaseModel):
+    header_at: int | None = None
+    header_map: dict | None = None
+    sheet: int | str | None = None
+
+
+@router.post("/{estimate_id}/remap")
+async def remap_estimate(estimate_id: str, body: RemapBody, user: CurrentUser = Depends(require_editor)):
+    title, data = await _load_stored_file(estimate_id, user)
+    override = {
+        "header_at": body.header_at,
+        "header_map": body.header_map or {},
+        "sheet": body.sheet if body.sheet is not None else 0,
+    }
+    try:
+        rows, kind, report = parsing.read_file(title, data, override)
+    except parsing.NoLinesError as err:
+        raise HTTPException(422, detail={"code": "NO_LINES", "message": str(err)})
+    except parsing.ReadError as err:
+        raise HTTPException(400, str(err))
+    norms = await service.get_norms()
+    built = await service.build_lines(rows, norms)
+    await supa.db_delete("estimate_lines", {"estimate_id": f"eq.{estimate_id}"})
+    for line in built:
+        line["estimate_id"] = estimate_id
+    await supa.db_insert("estimate_lines", built, returning=False)
+    await supa.db_update("estimates", {"id": f"eq.{estimate_id}"}, {"reading": report, "kind": kind}, returning=False)
+    await service.recompute_estimate(estimate_id)
+    await supa.audit(user.id, user.email, "estimate.remap", "estimate", estimate_id, {"lines": len(built)})
+    return await service.snapshot(estimate_id, user)

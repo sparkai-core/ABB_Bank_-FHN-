@@ -283,8 +283,11 @@ const sharedStrings = (xml) => {
 
 const sheetRows = (xml, shared) => {
   const rows = [];
+  const rowNumbers = [];
   const rowBlocks = xml.match(/<row\b[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g) || [];
-  rowBlocks.forEach((block) => {
+  rowBlocks.forEach((block, blockIdx) => {
+    const rowNumMatch = block.match(/^<row\b[^>]*?\br="(\d+)"/i);
+    const rowNum = rowNumMatch ? Number(rowNumMatch[1]) : (blockIdx + 1);
     const values = [];
     const cells = block.match(/<c\b[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g) || [];
     cells.forEach((cell) => {
@@ -302,9 +305,12 @@ const sheetRows = (xml, shared) => {
       }
       if (index > 0) values[index - 1] = unescapeXml(text);
     });
-    if (values.some((item) => String(item).trim())) rows.push(values);
+    if (values.some((item) => String(item).trim())) {
+      rows.push(values);
+      rowNumbers.push(rowNum);
+    }
   });
-  return rows;
+  return Object.assign(rows, { rowNumbers });
 };
 
 const xlsxSheets = (files) => {
@@ -512,7 +518,8 @@ const rowsFromTable = (table, markups = [], opts = {}) => {
   let blockFloor = 0;
   let lastBlock = null;
   const rows = [];
-  table.slice(start).forEach((raw) => {
+  table.slice(start).forEach((raw, offset) => {
+    const rowNumber = table.rowNumbers?.[start + offset] ?? (start + offset + 1);
     const cells = raw.map((cell) => String(cell ?? "").trim());
     let work = "";
     let unit = "";
@@ -627,7 +634,17 @@ const rowsFromTable = (table, markups = [], opts = {}) => {
       if (rate != null) rate = Math.round((rate / factor) * 1e8) / 1e8;
     }
     if (!code) code = (String(work).match(NORM_CODE) || [""])[0];
-    rows.push({ name: work, unit, qty, rate, amount, code: code.trim(), part: partFromText(work) || splitPart, unit_note: unitNote });
+    rows.push({
+      name: work,
+      unit,
+      qty,
+      rate,
+      amount,
+      code: code.trim(),
+      part: partFromText(work) || splitPart,
+      unit_note: unitNote,
+      source_row: rowNumber,
+    });
   });
   return Object.assign(rows, { hasHeader: headerAt >= 0, headerAt, headerMap, signature, statedTotals, layoutSource });
 };
@@ -714,7 +731,7 @@ export const readFile = async (filename, bytes, override = null) => {
   const { kind, sheets } = await loadTables(filename, bytes);
   const picked = pickSheets(sheets, override);
   const kept = picked.filter((sheet) => sheet.included);
-  const rows = kept.flatMap((sheet) => sheet.lines);
+  const rows = kept.flatMap((sheet) => sheet.lines.map((line) => ({ ...line, source_sheet: sheet.name })));
   const markups = kept.flatMap((sheet) => sheet.sheetMarkups);
   const report = {
     sheets: picked.map((sheet) => {
@@ -766,6 +783,118 @@ export const inspectFile = async (filename, bytes, override = null) => {
       headerMap: picked[index].lines.headerMap,
       signature: picked[index].lines.signature,
       lines: picked[index].lines.length,
+    })),
+  };
+};
+
+// Structured original-file preview for the local (IndexedDB) split-pane viewer.
+const docxBlocksFromFiles = (files) => {
+  if (!files?.["word/document.xml"]) return [];
+  const xml = decodeText(files["word/document.xml"]);
+  const bodyMatch = xml.match(/<w:body[^>]*>([\s\S]*?)<\/w:body>/);
+  const body = bodyMatch ? bodyMatch[1] : xml;
+  const blocks = [];
+  let paraIdx = 0;
+  let tableIdx = 0;
+  const tokenRe = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p\b[\s\S]*?<\/w:p>/g;
+  let match;
+  while ((match = tokenRe.exec(body)) !== null) {
+    const chunk = match[0];
+    if (chunk.startsWith("<w:tbl")) {
+      const rows = [];
+      const trs = chunk.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+      trs.forEach((tr, rI) => {
+        const cells = (tr.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || []).map((tc) => wordText(tc).trim());
+        if (cells.some(Boolean)) rows.push({ row_index: rI + 1, cells });
+      });
+      if (rows.length) {
+        tableIdx += 1;
+        blocks.push({ type: "table", table_index: tableIdx, rows });
+      }
+    } else {
+      const text = wordText(chunk).trim();
+      if (text) {
+        paraIdx += 1;
+        const style = (chunk.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/) || [])[1] || "";
+        blocks.push({ type: "paragraph", index: paraIdx, style, text });
+      }
+    }
+  }
+  return blocks;
+};
+
+export const buildLocalDocPreview = async (filename, bytes) => {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const ext = filename.includes(".") ? filename.toLowerCase().split(".").pop() : "";
+  const magic = sniff(data);
+
+  if (magic === "pdf" || ext === "pdf") {
+    let sheets = [];
+    try {
+      const loaded = await loadTables(filename, data);
+      sheets = loaded.sheets.map((s) => ({
+        name: s.name,
+        rows: s.table.slice(0, 2000),
+        row_numbers: s.table.slice(0, 2000).map((_, i) => i + 1),
+        header_at: detectHeader(s.table),
+        total_rows: s.table.length,
+        truncated: s.table.length > 2000,
+      }));
+    } catch {
+      // Scanned or image-only PDF: canvas viewer will still render visual pages.
+    }
+    return { filename, kind: "pdf", mode: "pdf", sheets };
+  }
+
+  if (magic === "zip" || ext === "docx" || ext === "xlsx" || ext === "xlsm") {
+    const files = await unzip(data);
+    if (files?.["word/document.xml"]) {
+      const blocks = docxBlocksFromFiles(files);
+      const sheets = blocks
+        .filter((b) => b.type === "table")
+        .map((b) => ({
+          name: `Table ${b.table_index}`,
+          rows: b.rows.map((r) => r.cells),
+          row_numbers: b.rows.map((r) => r.row_index),
+          header_at: detectHeader(b.rows.map((r) => r.cells)),
+          total_rows: b.rows.length,
+          truncated: false,
+          table_index: b.table_index,
+        }));
+      return { filename, kind: "docx", mode: "docx", blocks, sheets };
+    }
+  }
+
+  if (ext === "txt") {
+    const text = decodeText(data);
+    const sample = text.slice(0, 4000);
+    const hasDelim = sample.includes("\t") || sample.includes(";") || sample.includes(",");
+    if (!hasDelim && !looksLikeHtml(text)) {
+      const rawLines = text.split(/\r?\n/);
+      return {
+        filename,
+        kind: "txt",
+        mode: "text",
+        lines: rawLines.slice(0, 2000).map((t, i) => ({ number: i + 1, text: t })),
+        total_lines: rawLines.length,
+        truncated: rawLines.length > 2000,
+        sheets: [],
+      };
+    }
+  }
+
+  const { kind, sheets } = await loadTables(filename, data);
+  return {
+    filename,
+    kind,
+    mode: "spreadsheet",
+    sheets: sheets.map((s) => ({
+      name: s.name,
+      rows: s.table.slice(0, 2000).map((r) => r.slice(0, 30)),
+      row_numbers: (s.table.rowNumbers || s.table.map((_, i) => i + 1)).slice(0, 2000),
+      header_at: detectHeader(s.table),
+      total_rows: s.table.length,
+      truncated: s.table.length > 2000,
     })),
   };
 };

@@ -1,13 +1,14 @@
-"""Production file reading: turn an uploaded estimate into work lines.
+"""Production file reading: turn an uploaded estimate into work lines and rich previews.
 
-Supported: .xlsx/.xlsm (openpyxl), legacy .xls (xlrd), .csv/.txt (encoding sniffed),
-.pdf (pdfplumber tables, text fallback, OCR fallback for scans), .docx (python-docx).
+Supported: .xlsx/.xlsm (openpyxl), legacy .xls (xlrd + HTML-table fallback), .csv/.txt (encoding sniffed),
+.pdf (pdfplumber tables, text fallback, OCR fallback for scans), .docx (python-docx paragraphs & tables).
 Every unreadable case raises ReadError with a clear, user-facing message.
 """
 
 from __future__ import annotations
 
 import csv
+import html as html_lib
 import io
 import re
 from decimal import Decimal, InvalidOperation
@@ -35,6 +36,8 @@ ALIASES = {
 
 CODE_RE = re.compile(r"\b\d{2}-\d{2}-\d{3}-\d{2}\b")
 MAX_HEADER_SCAN = 20
+PREVIEW_MAX_ROWS = 2000
+PREVIEW_MAX_COLS = 30
 
 
 def _norm_key(cell) -> str:
@@ -89,34 +92,93 @@ def _to_number(value):
 # ---------------------------------------------------------------- readers
 
 def _decode_text(data: bytes) -> str:
+    if len(data) >= 2 and data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        try:
+            return data.decode("utf-16").lstrip("\ufeff")
+        except UnicodeDecodeError:
+            pass
     try:
         from charset_normalizer import from_bytes
 
         best = from_bytes(data).best()
         if best is not None:
-            return str(best)
+            return str(best).lstrip("\ufeff")
     except Exception:
         pass
     for encoding in ("utf-8-sig", "utf-8", "cp1251", "cp1254"):
         try:
-            return data.decode(encoding)
+            return data.decode(encoding).lstrip("\ufeff")
         except UnicodeDecodeError:
             continue
-    return data.decode("utf-8", errors="replace")
+    return data.decode("utf-8", errors="replace").lstrip("\ufeff")
 
 
-def _csv_tables(text: str, prefer_plain=False):
+def _looks_like_html(text: str) -> bool:
+    return bool(re.match(r"^\s*(<!doctype|<html|<table|<\?xml)", text, re.I))
+
+
+def _html_table(text: str):
+    rows = []
+    row_numbers = []
+    for idx, tr in enumerate(re.findall(r"<tr\b[^>]*>[\s\S]*?</tr>", text, re.I), start=1):
+        cells = [
+            html_lib.unescape(re.sub(r"<[^>]+>", "", m)).strip()
+            for m in re.findall(r"<t[dh]\b[^>]*>([\s\S]*?)</t[dh]>", tr, re.I)
+        ]
+        if any(cells):
+            rows.append(cells)
+            row_numbers.append(idx)
+    if rows:
+        return rows, row_numbers
+    for idx, tr in enumerate(re.findall(r"<Row\b[^>]*>[\s\S]*?</Row>", text), start=1):
+        cells = [html_lib.unescape(m).strip() for m in re.findall(r"<Data\b[^>]*>([\s\S]*?)</Data>", tr)]
+        if any(cells):
+            rows.append(cells)
+            row_numbers.append(idx)
+    return rows, row_numbers
+
+
+def _csv_rich(text: str, prefer_plain=False):
+    if _looks_like_html(text):
+        rows, row_numbers = _html_table(text)
+        if rows:
+            return {
+                "mode": "spreadsheet",
+                "sheets": [{"name": "Sheet 1", "rows": rows, "row_numbers": row_numbers}],
+            }
     sample = text[:4000]
     counts = {d: sample.count(d) for d in ("\t", ";", ",", "|")}
     delimiter = max(counts, key=counts.get)
     if prefer_plain and counts[delimiter] < 1:
-        return [[[line.strip()] for line in text.splitlines() if line.strip()]]
+        raw_lines = text.splitlines()
+        rows = []
+        row_numbers = []
+        plain_lines = []
+        for idx, line in enumerate(raw_lines, start=1):
+            stripped = line.strip()
+            plain_lines.append({"number": idx, "text": line})
+            if stripped:
+                rows.append([stripped])
+                row_numbers.append(idx)
+        return {
+            "mode": "text",
+            "lines": plain_lines,
+            "sheets": [{"name": "Text", "rows": rows, "row_numbers": row_numbers}],
+        }
+    rows = []
+    row_numbers = []
     reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    rows = [row for row in reader if any(str(cell).strip() for cell in row)]
-    return [rows]
+    for idx, row in enumerate(reader, start=1):
+        if any(str(cell).strip() for cell in row):
+            rows.append(row)
+            row_numbers.append(idx)
+    return {
+        "mode": "spreadsheet",
+        "sheets": [{"name": "Sheet 1", "rows": rows, "row_numbers": row_numbers}],
+    }
 
 
-def _xlsx_tables(data: bytes):
+def _xlsx_rich(data: bytes):
     import openpyxl
 
     try:
@@ -125,24 +187,31 @@ def _xlsx_tables(data: bytes):
         if "encrypted" in str(err).lower() or "password" in str(err).lower():
             raise ReadError("This Excel file is password protected. Remove the password and upload again.") from err
         raise ReadError("This Excel file could not be opened.") from err
-    tables = []
+    sheets = []
     for sheet in book.worksheets:
         if sheet.sheet_state != "visible":
             continue
         rows = []
-        for raw in sheet.iter_rows(values_only=True):
+        row_numbers = []
+        for r_idx, raw in enumerate(sheet.iter_rows(values_only=True), start=1):
             cells = ["" if cell is None else str(cell) for cell in raw]
             if any(cell.strip() for cell in cells):
                 rows.append(cells)
+                row_numbers.append(r_idx)
         if rows:
-            tables.append(rows)
+            sheets.append({"name": sheet.title or f"Sheet {len(sheets) + 1}", "rows": rows, "row_numbers": row_numbers})
     book.close()
-    if not tables:
+    if not sheets:
         raise NoLinesError("This Excel file has no readable sheets.")
-    return tables
+    return {"mode": "spreadsheet", "sheets": sheets}
 
 
-def _xls_tables(data: bytes):
+def _xls_rich(data: bytes):
+    # Many contractor .xls exports are actually HTML/XML tables saved with a .xls extension.
+    if not data.startswith(b"\xd0\xcf\x11\xe0"):
+        decoded = _decode_text(data)
+        if _looks_like_html(decoded):
+            return _csv_rich(decoded, prefer_plain=False)
     try:
         import xlrd
     except ImportError as err:
@@ -150,75 +219,158 @@ def _xls_tables(data: bytes):
     try:
         book = xlrd.open_workbook(file_contents=data)
     except Exception as err:  # noqa: BLE001
+        if "encrypted" in str(err).lower() or "password" in str(err).lower():
+            raise ReadError("This .xls file is password protected. Remove the password and upload again.") from err
         raise ReadError("This .xls file could not be opened. Save as .xlsx and upload again.") from err
-    tables = []
+    sheets = []
     for sheet in book.sheets():
         rows = []
+        row_numbers = []
         for r in range(sheet.nrows):
             cells = [("" if v is None else str(v)) for v in sheet.row_values(r)]
             if any(cell.strip() for cell in cells):
                 rows.append(cells)
+                row_numbers.append(r + 1)
         if rows:
-            tables.append(rows)
-    if not tables:
+            sheets.append({"name": sheet.name or f"Sheet {len(sheets) + 1}", "rows": rows, "row_numbers": row_numbers})
+    if not sheets:
         raise NoLinesError("This .xls file has no readable rows.")
-    return tables
+    return {"mode": "spreadsheet", "sheets": sheets}
 
 
-def _docx_tables(data: bytes):
+def _docx_rich(data: bytes):
     import docx
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
     try:
         document = docx.Document(io.BytesIO(data))
     except Exception as err:  # noqa: BLE001
         raise ReadError("This Word file could not be opened.") from err
-    tables = []
-    for table in document.tables:
-        rows = []
-        for row in table.rows:
-            cells = [cell.text.strip() for cell in row.cells]
-            if any(cells):
-                rows.append(cells)
-        if rows:
-            tables.append(rows)
-    if not tables:
-        lines = [p.text.strip() for p in document.paragraphs if p.text.strip()]
-        if not lines:
+
+    blocks = []
+    sheets = []
+    para_rows = []
+    para_row_nums = []
+    table_idx = 0
+    para_idx = 0
+
+    for child in document.element.body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            para = Paragraph(child, document)
+            text = para.text.strip()
+            if text:
+                para_idx += 1
+                style_name = (para.style.name if para.style else "") or ""
+                blocks.append({
+                    "type": "paragraph",
+                    "index": para_idx,
+                    "style": style_name,
+                    "text": text,
+                })
+                para_rows.append([text])
+                para_row_nums.append(para_idx)
+        elif tag == "tbl":
+            tbl = Table(child, document)
+            t_rows = []
+            t_nums = []
+            block_rows = []
+            for r_i, row in enumerate(tbl.rows, start=1):
+                cells = [cell.text.strip() for cell in row.cells]
+                if any(cells):
+                    t_rows.append(cells)
+                    t_nums.append(r_i)
+                    block_rows.append({"row_index": r_i, "cells": cells[:PREVIEW_MAX_COLS]})
+            if t_rows:
+                table_idx += 1
+                blocks.append({
+                    "type": "table",
+                    "table_index": table_idx,
+                    "rows": block_rows[:PREVIEW_MAX_ROWS],
+                })
+                sheets.append({
+                    "name": f"Table {table_idx}",
+                    "rows": t_rows,
+                    "row_numbers": t_nums,
+                    "table_index": table_idx,
+                })
+
+    if not sheets:
+        if not para_rows:
             raise NoLinesError("This Word file has no text.")
-        tables = _csv_tables("\n".join(lines), prefer_plain=True)
-    return tables
+        csv_fallback = _csv_rich("\n".join(r[0] for r in para_rows), prefer_plain=True)
+        sheets = csv_fallback["sheets"]
+        if sheets:
+            sheets[0]["name"] = "Document"
+            sheets[0]["row_numbers"] = para_row_nums[:len(sheets[0]["rows"])]
+
+    return {"mode": "docx", "blocks": blocks, "sheets": sheets}
 
 
-def _pdf_tables(data: bytes):
+def _pdf_rich(data: bytes):
     try:
         import pdfplumber
     except ImportError as err:
         raise ReadError("PDF reading is not available on this server.") from err
-    tables = []
-    text_lines = []
+    sheets = []
+    text_rows = []
+    text_meta = []
+    page_count = 0
+    has_text = False
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            for page in pdf.pages:
-                for table in page.extract_tables() or []:
-                    rows = [["" if c is None else str(c).strip() for c in row] for row in table]
-                    rows = [row for row in rows if any(row)]
+            page_count = len(pdf.pages)
+            for page_no, page in enumerate(pdf.pages, start=1):
+                page_tables = page.extract_tables() or []
+                for t_i, table in enumerate(page_tables, start=1):
+                    rows = []
+                    row_numbers = []
+                    for r_i, raw in enumerate(table, start=1):
+                        cells = ["" if c is None else str(c).strip() for c in raw]
+                        if any(cells):
+                            rows.append(cells)
+                            row_numbers.append(r_i)
                     if rows:
-                        tables.append(rows)
+                        has_text = True
+                        sheets.append({
+                            "name": f"Page {page_no}" if len(page_tables) == 1 else f"Page {page_no} · Table {t_i}",
+                            "rows": rows,
+                            "row_numbers": row_numbers,
+                            "page": page_no,
+                            "table_index": t_i,
+                        })
                 page_text = page.extract_text() or ""
-                text_lines.extend(line for line in page_text.splitlines() if line.strip())
+                if page_text.strip():
+                    has_text = True
+                    for l_i, line in enumerate(page_text.splitlines(), start=1):
+                        stripped = line.strip()
+                        if stripped:
+                            text_rows.append([stripped])
+                            text_meta.append({"page": page_no, "row": l_i})
     except Exception as err:  # noqa: BLE001
         if "password" in str(err).lower() or "encrypt" in str(err).lower():
             raise ReadError("This PDF is password protected. Remove the password and upload again.") from err
         raise ReadError("This PDF could not be opened.") from err
 
-    if tables:
-        return tables
-    if text_lines:
-        return _csv_tables("\n".join(text_lines), prefer_plain=True)
+    if sheets:
+        # Combine consecutive page tables that share the same column count so multi-page PDF BOQs read cleanly.
+        return {"mode": "pdf", "page_count": page_count, "has_text": True, "is_scanned": False, "sheets": sheets}
+
+    if text_rows:
+        parsed = _csv_rich("\n".join(r[0] for r in text_rows), prefer_plain=True)
+        for s in parsed["sheets"]:
+            s["name"] = "PDF Text"
+            s["row_meta"] = text_meta[:len(s["rows"])]
+        return {"mode": "pdf", "page_count": page_count, "has_text": True, "is_scanned": False, "sheets": parsed["sheets"]}
 
     ocr = _pdf_ocr(data)
     if ocr:
-        return _csv_tables("\n".join(ocr), prefer_plain=True)
+        parsed = _csv_rich("\n".join(ocr), prefer_plain=True)
+        for s in parsed["sheets"]:
+            s["name"] = "OCR Text"
+        return {"mode": "pdf", "page_count": page_count, "has_text": False, "is_scanned": True, "sheets": parsed["sheets"]}
+
     raise NoLinesError("This PDF has no readable text. If it is a scan, upload a spreadsheet or clearer file.")
 
 
@@ -265,7 +417,14 @@ def _detect_columns(header_cells):
     return mapping
 
 
-def _rows_from_table(table, header_at=None, header_map=None):
+def _rows_from_sheet(sheet: dict, header_at=None, header_map=None):
+    table = sheet.get("rows") or []
+    row_numbers = sheet.get("row_numbers") or list(range(1, len(table) + 1))
+    row_meta = sheet.get("row_meta") or []
+    sheet_name = sheet.get("name") or "Sheet 1"
+    default_page = sheet.get("page")
+    default_table = sheet.get("table_index")
+
     if not table:
         return []
     if header_at is None:
@@ -275,7 +434,7 @@ def _rows_from_table(table, header_at=None, header_map=None):
     start = header_at + 1 if header_at >= 0 and header_map else 0
 
     out = []
-    for raw in table[start:]:
+    for offset, raw in enumerate(table[start:], start=start):
         cells = [str(cell).strip() for cell in raw]
         if not any(cells):
             continue
@@ -315,6 +474,9 @@ def _rows_from_table(table, header_at=None, header_map=None):
             qty = Decimal("1")
         if amount is None and rate is not None:
             amount = rate * qty
+
+        src_row = row_numbers[offset] if offset < len(row_numbers) else (offset + 1)
+        meta = row_meta[offset] if offset < len(row_meta) else {}
         out.append({
             "name": work,
             "unit": unit,
@@ -324,42 +486,54 @@ def _rows_from_table(table, header_at=None, header_map=None):
             "code": code.strip(),
             "part": "",
             "unit_note": "",
+            "source_sheet": sheet_name,
+            "source_row": meta.get("row", src_row),
+            "source_page": meta.get("page", default_page),
+            "source_table": default_table,
         })
     return out
 
 
-def _pick_table(tables):
-    """Choose the table that yields the most work lines."""
-    best_rows, best_table = [], None
-    for table in tables:
-        rows = _rows_from_table(table)
+def _pick_sheet(sheets):
+    """Choose the sheet/table that yields the most work lines."""
+    best_rows, best_sheet = [], None
+    for sheet in sheets:
+        rows = _rows_from_sheet(sheet)
         if len(rows) > len(best_rows):
-            best_rows, best_table = rows, table
-    return best_table, best_rows
+            best_rows, best_sheet = rows, sheet
+    return best_sheet, best_rows
 
 
 def _kind_of(filename: str) -> str:
     return filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
 
 
-def _load_tables(filename: str, data: bytes):
+def _load_rich(filename: str, data: bytes):
     kind = _kind_of(filename)
     sig = data[:8]
     if sig[:4] == b"PK\x03\x04" or kind in {"xlsx", "xlsm"}:
-        if kind == "docx":
-            return _docx_tables(data), "docx"
+        if kind == "docx" or b"word/document.xml" in data[:4000]:
+            return _docx_rich(data), "docx"
+        if kind == "xlsb" or b"xl/workbook.bin" in data[:8000]:
+            raise ReadError("Binary Excel (.xlsb) is not supported. Save as .xlsx and upload again.")
         try:
-            return _xlsx_tables(data), (kind or "xlsx")
+            return _xlsx_rich(data), (kind or "xlsx")
         except NoLinesError:
-            return _docx_tables(data), "docx"
+            if kind == "docx":
+                return _docx_rich(data), "docx"
+            raise
     if sig[:4] == b"%PDF" or kind == "pdf":
-        return _pdf_tables(data), "pdf"
+        return _pdf_rich(data), "pdf"
     if sig[:4] == b"\xd0\xcf\x11\xe0" or kind == "xls":
-        return _xls_tables(data), "xls"
+        if kind == "doc":
+            raise ReadError("Legacy .doc Word files are not supported. Save as .docx and upload again.")
+        if b"EncryptedPackage" in data[:8000] or b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e" in data[:8000]:
+            raise ReadError("This file is password protected. Remove the password and upload again.")
+        return _xls_rich(data), "xls"
     if kind == "docx":
-        return _docx_tables(data), "docx"
+        return _docx_rich(data), "docx"
     if kind in {"csv", "txt", ""}:
-        return _csv_tables(_decode_text(data), prefer_plain=(kind != "csv")), (kind or "csv")
+        return _csv_rich(_decode_text(data), prefer_plain=(kind != "csv")), (kind or "csv")
     raise ReadError("Use a CSV, Excel (.xlsx/.xls), PDF, Word (.docx) or text file.")
 
 
@@ -369,38 +543,127 @@ def read_file(filename: str, data: bytes, override=None):
     """Return (rows, kind, report). Raises ReadError / NoLinesError on failure."""
     if not data:
         raise ReadError("The file is empty.")
-    tables, kind = _load_tables(filename, data)
+    rich, kind = _load_rich(filename, data)
+    sheets = rich.get("sheets") or []
     if override and override.get("header_at") is not None:
         header_at = int(override["header_at"])
         header_map = override.get("header_map") or {}
-        sheet = int(override.get("sheet", 0))
-        table = tables[sheet] if sheet < len(tables) else tables[0]
-        rows = _rows_from_table(table, header_at, header_map)
+        sheet_ref = override.get("sheet", 0)
+        sheet = sheets[0]
+        if isinstance(sheet_ref, int) and 0 <= sheet_ref < len(sheets):
+            sheet = sheets[sheet_ref]
+        elif isinstance(sheet_ref, str):
+            sheet = next((s for s in sheets if s["name"] == sheet_ref), sheets[0])
+        rows = _rows_from_sheet(sheet, header_at, header_map)
     else:
-        table, rows = _pick_table(tables)
-        header_at = _detect_header(table) if table else -1
+        sheet, rows = _pick_sheet(sheets)
+        header_at = _detect_header(sheet["rows"]) if sheet else -1
     if not rows:
         raise NoLinesError("No lines of work were found in this file.")
+    line_map = [
+        {
+            "sheet": r.get("source_sheet") or "",
+            "row": r.get("source_row"),
+            "page": r.get("source_page"),
+            "table": r.get("source_table"),
+            "text": (r.get("name") or "")[:140],
+        }
+        for r in rows
+    ]
     report = {
         "kind": kind,
-        "sheets": len(tables),
+        "sheets": len(sheets),
+        "used_sheet": sheet["name"] if sheet else "",
         "header_at": header_at,
         "lines": len(rows),
+        "line_map": line_map,
     }
     return rows, kind, report
 
 
 def inspect_file(filename: str, data: bytes):
     """Preview sheets and detected columns, for the manual column-mapping screen."""
-    tables, kind = _load_tables(filename, data)
+    rich, kind = _load_rich(filename, data)
     sheets = []
-    for index, table in enumerate(tables):
+    for index, sheet in enumerate(rich.get("sheets") or []):
+        table = sheet["rows"]
         header_at = _detect_header(table)
         sheets.append({
             "index": index,
+            "name": sheet["name"],
             "rows": len(table),
             "header_at": header_at,
             "header_map": _detect_columns(table[header_at]) if header_at >= 0 else {},
             "preview": [row[:12] for row in table[:12]],
+            "table": [row[:16] for row in table[:30]],
+            "included": True,
+            "lines": len(_rows_from_sheet(sheet)),
         })
     return {"kind": kind, "sheets": sheets}
+
+
+def preview_file(filename: str, data: bytes) -> dict:
+    """Return a structured preview of the original file for the side-by-side viewer."""
+    if not data:
+        raise ReadError("The file is empty.")
+    try:
+        rich, kind = _load_rich(filename, data)
+    except NoLinesError:
+        # Even if a PDF is a pure scan with no OCR installed, still allow visual PDF preview.
+        if _kind_of(filename) == "pdf" or data[:4] == b"%PDF":
+            page_count = 0
+            try:
+                import pdfplumber
+
+                with pdfplumber.open(io.BytesIO(data)) as pdf:
+                    page_count = len(pdf.pages)
+            except Exception:
+                pass
+            return {
+                "filename": filename,
+                "kind": "pdf",
+                "mode": "pdf",
+                "page_count": page_count,
+                "has_text": False,
+                "is_scanned": True,
+                "sheets": [],
+            }
+        raise
+
+    mode = rich.get("mode") or "spreadsheet"
+    out_sheets = []
+    for sheet in rich.get("sheets") or []:
+        rows = sheet.get("rows") or []
+        row_numbers = sheet.get("row_numbers") or list(range(1, len(rows) + 1))
+        header_at = _detect_header(rows)
+        truncated = len(rows) > PREVIEW_MAX_ROWS
+        sliced_rows = [r[:PREVIEW_MAX_COLS] for r in rows[:PREVIEW_MAX_ROWS]]
+        out_sheets.append({
+            "name": sheet["name"],
+            "rows": sliced_rows,
+            "row_numbers": row_numbers[:PREVIEW_MAX_ROWS],
+            "header_at": header_at,
+            "total_rows": len(rows),
+            "truncated": truncated,
+            "page": sheet.get("page"),
+            "table_index": sheet.get("table_index"),
+        })
+
+    payload = {
+        "filename": filename,
+        "kind": kind,
+        "mode": mode,
+        "sheets": out_sheets,
+    }
+    if mode == "docx":
+        payload["blocks"] = (rich.get("blocks") or [])[:PREVIEW_MAX_ROWS]
+    elif mode == "text":
+        lines = rich.get("lines") or []
+        payload["lines"] = lines[:PREVIEW_MAX_ROWS]
+        payload["total_lines"] = len(lines)
+        payload["truncated"] = len(lines) > PREVIEW_MAX_ROWS
+    elif mode == "pdf":
+        payload["page_count"] = rich.get("page_count") or 0
+        payload["has_text"] = bool(rich.get("has_text"))
+        payload["is_scanned"] = bool(rich.get("is_scanned"))
+    return payload

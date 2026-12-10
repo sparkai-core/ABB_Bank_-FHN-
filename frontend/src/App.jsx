@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   BookOpen,
   Check,
   CircleHelp,
+  Columns2,
   Cpu,
   Database,
   Download,
@@ -39,6 +40,7 @@ import { DEMO, completeReset, currentUser, login, logout, renameUser, restoreSes
 import { api, ApiError } from "./api/client.js";
 import ProductPreview from "./ProductPreview.jsx";
 import SignInSplash from "./SignInSplash.jsx";
+import OriginalFileViewer from "./OriginalFileViewer.jsx";
 import { PRICE_BOOK, SAMPLES, importNormPrices, listNorms, referenceRate, resetAllNorms, scopeMissing } from "./engine/catalog.js";
 import { SOURCES, WAGE_RATES } from "./engine/sources.js";
 import catalogue from "./engine/desn-catalogue.json";
@@ -912,6 +914,11 @@ const Review = ({ lang, review, setReview }) => {
   const [confirmingAll, setConfirmingAll] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const hasOriginal = Boolean(review.has_file || review.can_remap || review.source === "upload");
+  const [showDoc, setShowDoc] = useState(() => hasOriginal && (typeof window === "undefined" || window.innerWidth >= 1040));
+  const [docExpanded, setDocExpanded] = useState(false);
+  const [selectedLineId, setSelectedLineId] = useState(() => review.lines?.[0]?.id || "");
+  const rowRefs = useRef({});
   const PAGE = 200;
   const [limit, setLimit] = useState(PAGE);
   const name = (line) => (lang === "az" ? line.name_az : line.name_en);
@@ -933,22 +940,81 @@ const Review = ({ lang, review, setReview }) => {
   };
   const scope = review.scope || [];
   const count = (id) => review.lines.filter(FILTERS[id]).length + (id === "gap" ? scope.length : 0);
-  const visible = review.lines.filter(FILTERS[focus]);
+  const visible = useMemo(() => review.lines.filter(FILTERS[focus]), [review.lines, focus]);
   const showScope = (focus === "all" || focus === "gap") && scope.length > 0;
   const choice = review.decision?.choice;
+  const selectedLine = useMemo(
+    () => review.lines.find((line) => line.id === selectedLineId) || visible[0] || null,
+    [review.lines, selectedLineId, visible],
+  );
+
+  // Keep a valid line selected when filters or lines update
+  useEffect(() => {
+    if (!selectedLineId && visible[0]) {
+      setSelectedLineId(visible[0].id);
+    } else if (selectedLineId && !review.lines.some((l) => l.id === selectedLineId)) {
+      setSelectedLineId(visible[0]?.id || "");
+    }
+  }, [review.lines, visible, selectedLineId]);
+
+  // Keyboard ArrowUp / ArrowDown steps through lines and tracks the original-file highlight live
+  useEffect(() => {
+    if (!showDoc || !visible.length) return undefined;
+    const onKey = (event) => {
+      const tag = event.target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || event.target?.isContentEditable) return;
+      if (mapping || confirmingAll || adding) return;
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const idx = visible.findIndex((l) => l.id === (selectedLine?.id || ""));
+      const nextIdx = event.key === "ArrowDown"
+        ? Math.min(visible.length - 1, idx < 0 ? 0 : idx + 1)
+        : Math.max(0, idx <= 0 ? 0 : idx - 1);
+      const nextLine = visible[nextIdx];
+      if (!nextLine) return;
+      if (nextIdx >= limit) setLimit(nextIdx + PAGE);
+      setSelectedLineId(nextLine.id);
+      window.setTimeout(() => {
+        rowRefs.current[nextLine.id]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }, 30);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showDoc, visible, selectedLine?.id, limit, mapping, confirmingAll, adding]);
+
+  const handleSelectFromViewer = (line) => {
+    if (!line) return;
+    if (!visible.some((item) => item.id === line.id)) {
+      setFocus("all");
+    }
+    const allIdx = review.lines.findIndex((item) => item.id === line.id);
+    if (allIdx >= limit) setLimit(allIdx + PAGE);
+    setSelectedLineId(line.id);
+    window.setTimeout(() => {
+      rowRefs.current[line.id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+  };
+
   const exportPdf = async () => {
     const { downloadReportPdf } = await import("./engine/reportPdf.js");
     await downloadReportPdf(review, lang);
   };
 
   return (
-    <div className="page">
+    <div className={`page${showDoc ? " page-split" : ""}`}>
       <header className="page-head">
         <div>
           <h1>{lang === "az" ? review.title_az : review.title_en}</h1>
           <p>{review.lines.length} {text.lines}{waiting ? `, ${waiting} ${text.waitingShort}` : ""}, {text.indexShort} × {Number(review.index_factor).toFixed(4)}</p>
         </div>
         <div className="head-actions">
+          <button
+            type="button"
+            className={`btn ${showDoc ? "btn-soft-active" : "btn-ghost"}`}
+            onClick={() => setShowDoc((v) => !v)}
+          >
+            <Columns2 size={15} /> {showDoc ? text.docHideBtn : text.docShowBtn}
+          </button>
           {review.source === "sample" ? (
             <button type="button" className="btn btn-ghost" onClick={() => apply(resetSample())}>{text.reset}</button>
           ) : null}
@@ -1089,10 +1155,14 @@ const Review = ({ lang, review, setReview }) => {
         {Number(review.score.parts?.other) ? <div><span>{text.otherManual}</span><b>{money(review.score.parts?.other)}</b></div> : null}
       </section>
 
-      <div className="table-card wide">
-        <div className="table-head">
-          <h2>{text.lineItems}</h2>
-          <div className="seg block wrap filters">
+      <div className={`review-split${showDoc ? " is-open" : ""}${docExpanded ? " is-expanded" : ""}`}>
+        <div className="table-card wide review-table-pane">
+          <div className="table-head">
+            <div className="table-head-title">
+              <h2>{text.lineItems}</h2>
+              {showDoc ? <span className="sync-hint">{text.docSyncHint}</span> : null}
+            </div>
+            <div className="seg block wrap filters">
             {[
               ["all", text.focusAll],
               ["under", text.issues.under],
@@ -1144,9 +1214,23 @@ const Review = ({ lang, review, setReview }) => {
                       <td colSpan={7}>{section(line)}</td>
                     </tr>
                   ) : null}
-                  <tr className={`${line.included ? "" : "out"}${line.match === "needs_review" ? " needs" : ""}`}>
+                  <tr
+                    ref={(el) => {
+                      if (el) rowRefs.current[line.id] = el;
+                      else delete rowRefs.current[line.id];
+                    }}
+                    className={`review-row${line.included ? "" : " out"}${line.match === "needs_review" ? " needs" : ""}${selectedLine?.id === line.id ? " is-selected" : ""}`}
+                    onClick={() => setSelectedLineId(line.id)}
+                  >
                     <td>
-                      <span className="code">{line.code}</span>
+                      <div className="row-code-line">
+                        <span className="code">{line.code}</span>
+                        {line.source_loc?.page ? (
+                          <span className="src-badge">{text.docPageShort} {line.source_loc.page}</span>
+                        ) : line.source_loc?.row != null ? (
+                          <span className="src-badge">{text.docRow} {line.source_loc.row}</span>
+                        ) : null}
+                      </div>
                       <span className="work-name">{name(line)}</span>
                       {line.desn ? <span className="desn-ref">{line.desn.code}, {line.desn.title}</span> : null}
                       {line.unit_clash ? <span className="desn-ref">{line.unit} / {line.ref_unit}</span> : null}
@@ -1324,6 +1408,19 @@ const Review = ({ lang, review, setReview }) => {
             <button type="button" className="link-btn" onClick={() => setLimit(visible.length)}>{text.showAll}</button>
           </div>
         ) : null}
+        </div>
+        {showDoc ? (
+          <OriginalFileViewer
+            key={review.id}
+            review={review}
+            selectedLine={selectedLine}
+            onSelectLine={handleSelectFromViewer}
+            onClose={() => { setShowDoc(false); setDocExpanded(false); }}
+            expanded={docExpanded}
+            onToggleExpand={() => setDocExpanded((v) => !v)}
+            text={text}
+          />
+        ) : null}
       </div>
 
       <section className="decision">
@@ -1454,7 +1551,7 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
         ref={fileRef}
         className="file-input"
         type="file"
-        accept=".csv,.txt,.xlsx,.pdf,.docx,text/csv,text/plain,application/pdf"
+        accept=".csv,.txt,.xlsx,.xlsm,.xls,.pdf,.docx,text/csv,text/plain,application/pdf"
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = "";
@@ -2166,120 +2263,294 @@ const DatabasePage = ({ lang, onChange }) => {
   );
 };
 
-const ComparePage = ({ lang, review }) => {
+const ComparePage = ({ lang, review, focusId = null, onOpen, onGo }) => {
   const text = copy[lang];
-  const title = lang === "az" ? review.title_az : review.title_en;
+  const [loading, setLoading] = useState(() => usingCloudStore());
   const [board, setBoard] = useState(() => {
     const syncBoard = !usingCloudStore() ? compareBoard() : null;
     return syncBoard && Array.isArray(syncBoard.rows) ? syncBoard : { files: [], rows: [] };
   });
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [mode, setMode] = useState("shared"); // "shared" | "all" | "spread"
+  const [query, setQuery] = useState("");
+
   useEffect(() => {
     let alive = true;
+    setLoading(true);
     Promise.resolve(compareBoard())
       .then((loaded) => {
-        if (alive && loaded && Array.isArray(loaded.rows)) setBoard(loaded);
+        if (!alive) return;
+        const safe = loaded && Array.isArray(loaded.rows) ? loaded : { files: [], rows: [] };
+        setBoard(safe);
+        setSelectedIds((prev) => {
+          const valid = prev.filter((id) => safe.files.some((f) => f.id === id));
+          if (focusId && safe.files.some((f) => f.id === focusId)) {
+            const others = safe.files.map((f) => f.id).filter((id) => id !== focusId).slice(0, 3);
+            return [focusId, ...others];
+          }
+          if (valid.length >= 2) return valid;
+          return safe.files.slice(0, Math.min(4, safe.files.length)).map((f) => f.id);
+        });
+        setLoading(false);
       })
-      .catch(() => {});
+      .catch(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [review.id]);
-  const lines = review.lines.map((line) => {
-    const shared = board.rows.find((row) => row.code === line.code);
-    const others = Object.entries(shared?.offers || {})
-      .filter(([id, offer]) => id !== review.id && offer.rate != null)
-      .sort((a, b) => a[1].rate - b[1].rate);
-    return { ...line, other: others[0] || null };
-  });
-  const scope = review.scope || [];
-  const maxDev = Math.max(...lines.filter((line) => line.match === "confirmed").map((line) => Math.abs(Number(line.deviation_pct) || 0)), 1);
+  }, [review?.id, focusId]);
+
+  const files = board.files || [];
+  const pickedFiles = useMemo(() => {
+    const set = new Set(selectedIds);
+    const list = files.filter((f) => set.has(f.id));
+    return list.length ? list : files.slice(0, Math.min(4, files.length));
+  }, [files, selectedIds]);
+
+  const toggleFile = (id) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) {
+        if (prev.length <= 2) return prev;
+        return prev.filter((item) => item !== id);
+      }
+      if (prev.length >= 5) return [...prev.slice(1), id];
+      return [...prev, id];
+    });
+  };
+
+  // Compute matrix rows specifically across pickedFiles
+  const matrixRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (board.rows || [])
+      .map((row) => {
+        const offers = {};
+        const rates = [];
+        pickedFiles.forEach((f) => {
+          const offer = row.offers?.[f.id];
+          if (offer) {
+            offers[f.id] = offer;
+            if (offer.rate != null) rates.push(offer.rate);
+          }
+        });
+        const count = Object.keys(offers).length;
+        const lowest = rates.length ? Math.min(...rates) : null;
+        const highest = rates.length ? Math.max(...rates) : null;
+        const spread = rates.length > 1 && row.reference_rate
+          ? Number((((highest - lowest) / row.reference_rate) * 100).toFixed(1))
+          : null;
+        return { ...row, offers, count, lowest, highest, spread };
+      })
+      .filter((row) => {
+        if (row.count === 0) return false;
+        if (mode === "shared" && pickedFiles.length > 1 && row.count < 2) return false;
+        if (mode === "spread" && (row.spread == null || row.spread < 15)) return false;
+        if (q) {
+          const hay = `${row.code} ${row.name_en} ${row.name_az}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.spread ?? -1) - (a.spread ?? -1) || b.count - a.count);
+  }, [board.rows, pickedFiles, mode, query]);
+
+  const sharedCount = useMemo(
+    () => (board.rows || []).filter((r) => pickedFiles.filter((f) => r.offers?.[f.id]).length >= 2).length,
+    [board.rows, pickedFiles],
+  );
+
+  const lowestTotal = useMemo(() => {
+    const totals = pickedFiles
+      .map((f) => Number(f.score?.contractor_total))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    return totals.length ? Math.min(...totals) : null;
+  }, [pickedFiles]);
+
+  const exportCompareCsv = () => {
+    const headers = [
+      "code",
+      "work",
+      "unit",
+      "reference_rate",
+      ...pickedFiles.map((f) => (lang === "az" ? f.title_az : f.title_en)),
+      "lowest_rate",
+      "spread_pct",
+    ];
+    const csvRows = matrixRows.map((row) => [
+      row.code,
+      lang === "az" ? row.name_az : row.name_en,
+      row.unit,
+      row.reference_rate ?? "",
+      ...pickedFiles.map((f) => (row.offers[f.id]?.rate != null ? row.offers[f.id].rate : "")),
+      row.lowest ?? "",
+      row.spread ?? "",
+    ].map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","));
+    downloadBlob("bid-comparison.csv", [headers.join(","), ...csvRows].join("\n"), "text/csv;charset=utf-8");
+    toast(text.compareExported);
+  };
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <h1>{title}</h1>
-          <p>{text.nav.compare}</p>
+          <h1>{text.compareHeading}</h1>
+          <p>{text.compareLead}</p>
         </div>
-        <div className="code-key">
-          <span><CodeMark light={review.score.light} text={text} /> {text.lightNote[review.score.light]}</span>
+        <div className="head-actions">
+          {matrixRows.length ? (
+            <button type="button" className="btn btn-ghost" onClick={exportCompareCsv}>
+              <Download size={14} /> {text.compareExport}
+            </button>
+          ) : null}
         </div>
       </header>
-      <section className="stats dash-kpis">
-        <div className="stat"><span>{text.lineItems}</span><strong>{lines.length}</strong></div>
-        <div className="stat"><span>{text.contractor}</span><strong><Amount value={review.score.contractor_total} /></strong></div>
-        <div className="stat"><span>{text.reference}</span><strong><Amount value={review.score.reference_total} /></strong></div>
-        <div className="stat"><span>{text.difference}</span><strong className={Number(review.score.deviation_pct) < 0 ? "risk-red" : ""}>{signed(review.score.deviation_pct)}</strong></div>
-      </section>
-      <div className="table-card wide">
-        <table className="lines-table compare-table">
-          <colgroup>
-            <col style={{ width: "32%" }} />
-            <col style={{ width: "12%" }} />
-            <col style={{ width: "12%" }} />
-            <col style={{ width: "12%" }} />
-            <col style={{ width: "18%" }} />
-            <col style={{ width: "14%" }} />
-          </colgroup>
-          <thead>
-            <tr>
-              <th>{text.work}</th>
-              <th className="num">{text.contractor}</th>
-              <th className="num">{text.reference}</th>
-              <th className="num">{text.lowest}</th>
-              <th>{text.deviation}</th>
-              <th>{text.status}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lines.map((line) => {
-              const value = Number(line.deviation_pct) || 0;
-              const tone = value < -5 ? "neg" : value > 5 ? "pos" : "ok";
-              const confirmed = line.match === "confirmed";
+
+      {loading ? (
+        <div className="empty"><span className="spinner dark" /></div>
+      ) : files.length < 2 ? (
+        <div className="empty-card">
+          <GitCompare size={28} />
+          <h2>{text.compareNeedTwoTitle}</h2>
+          <p>{text.compareNeedTwoNote}</p>
+          {onGo ? (
+            <button type="button" className="btn btn-primary" onClick={() => onGo("projects")}>
+              <Upload size={15} /> {text.nav.projects}
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          <section className="compare-picker">
+            <span className="compare-picker-label">{text.compareSelectLabel} ({pickedFiles.length}/{files.length})</span>
+            <div className="compare-chips">
+              {files.map((f) => {
+                const active = pickedFiles.some((p) => p.id === f.id);
+                const label = lang === "az" ? f.title_az : f.title_en;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`compare-chip${active ? " on" : ""}`}
+                    onClick={() => toggleFile(f.id)}
+                  >
+                    <CodeMark light={f.score?.light || "amber"} text={text} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="compare-cards">
+            {pickedFiles.map((f) => {
+              const total = Number(f.score?.contractor_total) || 0;
+              const isBest = lowestTotal != null && total > 0 && Math.abs(total - lowestTotal) < 0.01;
+              const label = lang === "az" ? f.title_az : f.title_en;
               return (
-                <tr key={line.id} className={line.included ? "" : "out"}>
-                  <td>
-                    <span className="code">{line.code}</span>
-                    <span className="work-name">{lang === "az" ? line.name_az : line.name_en}</span>
-                    {line.desn ? <span className="desn-ref">{line.desn.code}, {line.desn.title}</span> : null}
-                  </td>
-                  <td className="num">{line.gap ? <span className="muted">0.00</span> : money(line.contractor_rate)}</td>
-                  <td className="num">{confirmed ? money(line.reference_rate) : <span className="muted">{text.pending}</span>}</td>
-                  <td className="num">{confirmed && line.other ? money(line.other[1].rate) : <span className="muted">{text.noOther}</span>}</td>
-                  <td>
-                    {confirmed && !line.gap ? (
-                      <span className="bar-row">
-                        <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(value) / maxDev) * 100}%` }} /></span>
-                        <span>{signed(line.deviation_pct)}</span>
-                      </span>
-                    ) : <span className="muted">{line.gap ? text.missingRow : text.pending}</span>}
-                  </td>
-                  <td><div className="status-cell"><span className={`tag tag-${line.flag}`}>{text.flags[line.flag]}</span></div></td>
-                </tr>
+                <div className={`compare-bid-card${isBest ? " is-best" : ""}`} key={f.id}>
+                  <div className="compare-bid-top">
+                    <CodeMark light={f.score?.light || "amber"} text={text} />
+                    {isBest ? <span className="tag tag-close">{text.compareLowestBid}</span> : null}
+                  </div>
+                  <strong className="compare-bid-title" title={label}>{label}</strong>
+                  <div className="compare-bid-nums">
+                    <div>
+                      <span>{text.contractor}</span>
+                      <b><Amount value={f.score?.contractor_total || "0.00"} /></b>
+                    </div>
+                    <div>
+                      <span>{text.difference}</span>
+                      <b className={Number(f.score?.deviation_pct) < 0 ? "risk-red" : ""}>{signed(f.score?.deviation_pct)}</b>
+                    </div>
+                  </div>
+                  {onOpen ? (
+                    <button type="button" className="link-btn small" onClick={() => onOpen(f.id)}>
+                      {text.compareOpenReview} <ArrowRight size={12} />
+                    </button>
+                  ) : null}
+                </div>
               );
             })}
-            {scope.length ? (
-              <>
-                <tr className="section"><td colSpan={6}>{text.compareMissing}</td></tr>
-                {scope.map((item) => (
-                  <tr key={`scope-${item.code}`} className="scope-row">
-                    <td>
-                      <span className="code">{item.code}</span>
-                      <span className="work-name">{lang === "az" ? item.name_az : item.name_en}</span>
-                    </td>
-                    <td className="num"><span className="muted">0.00</span></td>
-                    <td />
-                    <td />
-                    <td><span className="muted">{text.scopeRow}</span></td>
-                    <td><div className="status-cell"><span className="tag tag-gap">{text.flags.gap}</span></div></td>
+          </section>
+
+          <div className="table-card wide">
+            <div className="table-head">
+              <div className="seg block wrap filters">
+                <button type="button" className={mode === "shared" ? "on" : ""} onClick={() => setMode("shared")}>
+                  {text.compareSharedOnly} <em>{sharedCount}</em>
+                </button>
+                <button type="button" className={mode === "all" ? "on" : ""} onClick={() => setMode("all")}>
+                  {text.focusAll} <em>{board.rows.length}</em>
+                </button>
+                <button type="button" className={mode === "spread" ? "on" : ""} onClick={() => setMode("spread")}>
+                  {text.compareWideSpread}
+                </button>
+              </div>
+              <label className="search">
+                <Search size={14} />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={text.searchPlaceholder}
+                />
+              </label>
+            </div>
+            <div className="compare-matrix-scroll">
+              <table className="lines-table compare-matrix">
+                <thead>
+                  <tr>
+                    <th className="sticky-col">{text.work}</th>
+                    <th className="num">{text.refRate}</th>
+                    {pickedFiles.map((f) => (
+                      <th className="num compare-file-th" key={f.id} title={lang === "az" ? f.title_az : f.title_en}>
+                        <span>{lang === "az" ? f.title_az : f.title_en}</span>
+                      </th>
+                    ))}
+                    <th className="num">{text.compareSpread}</th>
                   </tr>
-                ))}
-              </>
-            ) : null}
-            {lines.length === 0 && scope.length === 0 ? (
-              <tr><td colSpan={6} className="empty-row">{text.noLines}</td></tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
+                </thead>
+                <tbody>
+                  {matrixRows.map((row) => (
+                    <tr key={row.code}>
+                      <td className="sticky-col">
+                        <span className="code">{row.code}</span>
+                        <span className="work-name">{lang === "az" ? row.name_az : row.name_en}</span>
+                        <span className="desn-ref">{row.unit}</span>
+                      </td>
+                      <td className="num">{money(row.reference_rate)}</td>
+                      {pickedFiles.map((f) => {
+                        const offer = row.offers[f.id];
+                        if (!offer || offer.rate == null) {
+                          return <td className="num muted" key={f.id}>—</td>;
+                        }
+                        const isLow = row.count > 1 && row.lowest != null && Math.abs(offer.rate - row.lowest) < 0.001;
+                        const isHigh = row.count > 1 && row.highest != null && Math.abs(offer.rate - row.highest) < 0.001 && !isLow;
+                        return (
+                          <td className={`num compare-cell${isLow ? " is-low" : ""}${isHigh ? " is-high" : ""}`} key={f.id}>
+                            <strong>{money(offer.rate)}</strong>
+                            {offer.deviation != null ? (
+                              <span className={`compare-dev ${Number(offer.deviation) < -15 ? "risk-red" : Number(offer.deviation) > 15 ? "risk-amber" : "muted"}`}>
+                                {signed(offer.deviation)}
+                              </span>
+                            ) : null}
+                          </td>
+                        );
+                      })}
+                      <td className="num">
+                        {row.spread != null ? (
+                          <span className={`tag ${row.spread >= 25 ? "tag-under" : row.spread >= 15 ? "tag-over" : "tag-close"}`}>
+                            {row.spread}%
+                          </span>
+                        ) : <span className="muted">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {!matrixRows.length ? (
+                    <tr><td colSpan={pickedFiles.length + 3} className="empty-row">{text.compareEmptyFilter}</td></tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 };
@@ -3216,6 +3487,7 @@ const AnalyticsPage = ({ lang, review, onOpen }) => {
 const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) => {
   const [view, setView] = useState("dashboard");
   const [opened, setOpened] = useState(null);
+  const [compareFocus, setCompareFocus] = useState(null);
   const text = copy[lang];
   const initials = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "SY";
   const openedCard = (review.projects || []).find((item) => item.id === opened);
@@ -3224,19 +3496,27 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
       ? (lang === "az" ? review.title_az : review.title_en)
       : (lang === "az" ? openedCard?.title_az : openedCard?.title_en))
     : "";
-  const crumb = opened && (view === "review" || view === "compare") ? fileTitle : (text.nav[view] || text.nav.projects);
+  const crumb = opened && view === "review" ? fileTitle : (text.nav[view] || text.nav.projects);
   const openFile = async (projectId, next = "review") => {
+    if (next === "compare") {
+      setCompareFocus(projectId);
+      setView("compare");
+      return;
+    }
     const data = await openProject(projectId);
     if (!data) return;
     setReview(data);
     setOpened(projectId);
-    setView(next);
+    setView("review");
   };
   const closeFile = () => {
     setOpened(null);
-    if (view === "review" || view === "compare") setView("projects");
+    if (view === "review") setView("projects");
   };
-  const open = (next) => { if (next !== view) setView(next); };
+  const open = (next) => {
+    if (next === "compare") setCompareFocus(null);
+    if (next !== view) setView(next);
+  };
   const scroller = useRef(null);
   const [bookVersion, setBookVersion] = useState(0);
   const [tour, setTour] = useState(() => localStorage.getItem(WALK_KEY) !== "done");
@@ -3268,6 +3548,9 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             <FolderKanban size={16} /> {text.nav.projects}
             {(review.projects || []).filter((item) => !item.decision).length ? <em className="nav-count">{(review.projects || []).filter((item) => !item.decision).length}</em> : null}
           </button>
+          <button type="button" className={view === "compare" ? "active" : ""} onClick={() => open("compare")}>
+            <GitCompare size={16} /> {text.nav.compare}
+          </button>
           <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>
             <Database size={16} /> {text.nav.reference}
           </button>
@@ -3280,9 +3563,6 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
               </div>
               <button type="button" className={view === "review" ? "active" : ""} onClick={() => openFile(opened, "review")}>
                 <ShieldCheck size={16} /> {text.nav.analyst}
-              </button>
-              <button type="button" className={view === "compare" ? "active" : ""} onClick={() => openFile(opened, "compare")}>
-                <GitCompare size={16} /> {text.nav.compare}
               </button>
             </div>
           ) : null}
@@ -3329,8 +3609,8 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           <nav className="mobile-nav">
             <button type="button" className={view === "dashboard" ? "active" : ""} onClick={() => open("dashboard")}>{text.nav.dashboard}</button>
             <button type="button" className={view === "projects" ? "active" : ""} onClick={() => open("projects")}>{text.nav.projects}</button>
+            <button type="button" className={view === "compare" ? "active" : ""} onClick={() => open("compare")}>{text.nav.compare}</button>
             {opened ? <button type="button" className={view === "review" ? "active" : ""} onClick={() => openFile(opened, "review")}>{text.nav.review}</button> : null}
-            {opened ? <button type="button" className={view === "compare" ? "active" : ""} onClick={() => openFile(opened, "compare")}>{text.nav.compare}</button> : null}
             <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>{text.nav.database}</button>
             <button type="button" className={view === "analytics" ? "active" : ""} onClick={() => open("analytics")}>{text.nav.analytics}</button>
             {user.role === "admin" ? <button type="button" className={view === "audit" ? "active" : ""} onClick={() => open("audit")}>{text.nav.audit}</button> : null}
@@ -3394,7 +3674,7 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             />
           ) : null}
           {opened && review.id === opened && view === "review" ? <Review key={review.id} lang={lang} review={review} setReview={setReview} /> : null}
-          {opened && review.id === opened && view === "compare" ? <ComparePage key={review.id} lang={lang} review={review} /> : null}
+          {view === "compare" ? <ComparePage lang={lang} review={review} focusId={compareFocus} onOpen={(projectId) => openFile(projectId, "review")} onGo={open} /> : null}
           {view === "database" ? (
             <DatabasePage
               key={`db-${readPrefs().index}-${readPrefs().workType}-${bookVersion}`}
