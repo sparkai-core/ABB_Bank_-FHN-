@@ -296,13 +296,21 @@ export const OriginalFileViewer = ({
   // Compute match for currently selected review line
   const match = useMemo(() => {
     if (!selectedLine) return null;
-    if (isPdf && pdfViewMode === "visual" && pdfPagesIndex.length) {
-      return findLineMatch(selectedLine, review?.lines || [], preview, pdfPagesIndex);
+    const lines = review?.lines || [];
+    const tableMatch = findLineMatch(selectedLine, lines, preview, null);
+    if (isPdf && pdfPagesIndex.length) {
+      const visual = findLineMatch(selectedLine, lines, preview, pdfPagesIndex);
+      if (visual?.status === "found" && visual.bbox?.length === 4) return visual;
     }
-    return findLineMatch(selectedLine, review?.lines || [], preview, null);
-  }, [selectedLine, review?.lines, preview, isPdf, pdfViewMode, pdfPagesIndex]);
+    return tableMatch;
+  }, [selectedLine, review?.lines, preview, isPdf, pdfPagesIndex]);
 
   // Auto-switch sheet or PDF page and expand row window when selected line changes
+  useEffect(() => {
+    if (!isPdf || !match || match.status !== "found") return;
+    if (match.mode === "spreadsheet") setPdfViewMode("table");
+  }, [isPdf, match]);
+
   useEffect(() => {
     if (!match) return;
     if (match.status === "found" && match.mode === "spreadsheet") {

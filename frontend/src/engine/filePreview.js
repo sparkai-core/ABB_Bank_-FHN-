@@ -152,16 +152,18 @@ export const findLineMatch = (line, allLines, preview, pdfPages = null) => {
 
   // --- PDF visual text layer matching ---
   if (pdfPages && Array.isArray(pdfPages) && pdfPages.length) {
+    const probe = loc?.text
+      ? { ...line, source_name: loc.text, name_en: loc.text, name_az: loc.text }
+      : line;
     const candidates = [];
     let order = 0;
     for (const pg of pdfPages) {
       for (let li = 0; li < (pg.lines || []).length; li += 1) {
         const entry = pg.lines[li];
-        let s = scoreMatch(line, entry.text);
-        if (loc?.page && Number(loc.page) === pg.page && s >= 25) {
-          s += 24;
-        }
-        if (s >= 28) {
+        let s = Math.max(scoreMatch(probe, entry.text), scoreMatch(line, entry.text));
+        const onPage = loc?.page && Number(loc.page) === Number(pg.page);
+        if (onPage && s >= 12) s += 30;
+        if (s >= (onPage ? 18 : 28) && entry.bbox?.length === 4) {
           candidates.push({
             score: s,
             order,
@@ -169,7 +171,7 @@ export const findLineMatch = (line, allLines, preview, pdfPages = null) => {
             lineIndex: li,
             bbox: entry.bbox,
             text: entry.text,
-            exact: Boolean(loc?.page && Number(loc.page) === pg.page && s >= 90),
+            exact: Boolean(onPage && s >= 40),
           });
         }
         order += 1;

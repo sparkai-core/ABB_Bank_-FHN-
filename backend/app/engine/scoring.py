@@ -79,6 +79,18 @@ def sentence(lines, lang, sections):
     return " ".join(parts)
 
 
+def offer_totals(lines) -> dict:
+    """Bid totals from every priced line, including ones still waiting for confirmation."""
+    contractor = money(sum((D(line.get("contractor_amount")) for line in lines), Decimal("0")))
+    reference = money(sum((D(line.get("reference_amount")) for line in lines), Decimal("0")))
+    deviation = None if reference == 0 else percent((contractor - reference) / reference * 100)
+    return {
+        "contractor_total": str(contractor),
+        "reference_total": str(reference),
+        "deviation_pct": None if deviation is None else str(deviation),
+    }
+
+
 def score_lines(lines, prefs=None):
     prefs = prefs or {}
     under = D(prefs.get("under", -15))

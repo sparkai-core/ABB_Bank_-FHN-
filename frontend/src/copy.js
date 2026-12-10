@@ -510,7 +510,7 @@ const more = {
     guideSteps: [
       {
         title: "Upload the estimate",
-        body: "Drop the Excel, CSV, PDF or Word file. It is read in your browser.",
+        body: "Drop the Excel, CSV, PDF or Word file. It is read on the server in your workspace.",
         who: "code",
         view: "projects",
       },
@@ -811,7 +811,7 @@ const more = {
     guideSteps: [
       {
         title: "Smetanı yükləyin",
-        body: "Excel, CSV, PDF və ya Word faylını buraxın. Fayl brauzerdə oxunur.",
+        body: "Excel, CSV, PDF və ya Word faylını buraxın. Fayl iş mühitində serverdə oxunur.",
         who: "code",
         view: "projects",
       },

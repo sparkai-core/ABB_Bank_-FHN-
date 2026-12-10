@@ -63,6 +63,13 @@ async def complete_reset(user: CurrentUser = Depends(current_user)):
 
 @router.get("")
 async def list_users(_: CurrentUser = Depends(require_admin)):
+    if supa._direct():
+        import asyncio
+        from app import pgstore
+        try:
+            await asyncio.to_thread(pgstore.ensure_known_profiles)
+        except Exception:
+            pass
     rows = await supa.db_select("profiles", {"select": "id,email,name,role,status,must_reset,created_at", "order": "created_at.desc"})
     return {"users": rows}
 

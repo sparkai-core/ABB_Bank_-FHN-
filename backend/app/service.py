@@ -6,7 +6,7 @@ import time
 
 from app import supa
 from app.engine.present import present, same_unit
-from app.engine.scoring import score_lines
+from app.engine.scoring import offer_totals, score_lines
 
 _norm_cache: tuple[float, dict] | None = None
 _NORM_TTL = 60.0
@@ -198,7 +198,7 @@ async def compare_board(user) -> dict:
     for est in estimates:
         eid = str(est["id"])
         presented = _present_lines_sync(lines_map.get(eid, []), norms, prefs)
-        scored = score_lines(presented, prefs)
+        scored = {**score_lines(presented, prefs), **offer_totals(presented)}
         files.append({
             "id": eid,
             "title_en": est["title"],
