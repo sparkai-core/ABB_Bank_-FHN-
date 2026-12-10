@@ -142,8 +142,8 @@ export const extractedRows = async () => {
   try {
     const data = await api.get("/api/estimates/lines");
     if (Array.isArray(data?.lines)) return data.lines;
-  } catch (err) {
-    if (!(err instanceof ApiError) || err.status !== 404) throw err;
+  } catch {
+    // The current live API has no /lines route and answers with an error.
   }
   return slowExtractedRows();
 };
@@ -203,8 +203,8 @@ export const compareBoard = async (force = false) => {
   let board;
   try {
     board = await api.get("/api/estimates/compare");
-  } catch (err) {
-    if (!(err instanceof ApiError) || err.status !== 404) throw err;
+    if (!board || !Array.isArray(board.files) || !Array.isArray(board.rows)) throw new Error("compare shape");
+  } catch {
     board = await slowCompareBoard();
   }
   _compareCache = board;
