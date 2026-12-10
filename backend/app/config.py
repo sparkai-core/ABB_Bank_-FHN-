@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     database_url: str = ""
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
     max_upload_mb: int = 25
     storage_bucket: str = "estimates"
     admin_bootstrap_email: str = "admin@kapitalbank.az"

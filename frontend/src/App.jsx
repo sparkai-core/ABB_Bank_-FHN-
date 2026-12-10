@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowRight,
+  BarChart3,
   BookOpen,
   Check,
   CircleHelp,
@@ -17,8 +18,11 @@ import {
   MessageSquare,
   Ban,
   ScanText,
+  SlidersHorizontal,
   Sparkles,
+  TrendingUp,
   Upload,
+  User,
   UserCheck,
   X,
   FileSpreadsheet,
@@ -67,11 +71,13 @@ import {
   clearManualRate,
   confirmAll,
   editLine,
+  listReferencePrices,
   removeLine,
+  runAiMatch,
   searchNorms,
   setManualRate,
+  usingCloudStore,
 } from "./engine/activeStore.js";
-import { usingCloudStore } from "./engine/activeStore.js";
 
 const toast = (message) => {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("smeta-toast", { detail: message }));
@@ -123,7 +129,7 @@ const CodeMark = ({ light, text }) => (
 
 const Brand = ({ onDark = false, hint }) => (
   <div className={`brand${onDark ? " on-dark" : ""}`}>
-    <img src="/kapital-mark.svg" alt="" />
+    <img src="/kapital-mark.svg" alt="" width="36" height="36" />
     <div>
       <strong>Kapital Bank</strong>
       <span>{hint}</span>
@@ -143,7 +149,7 @@ const Loader = ({ lang }) => (
 const LANG_KEY = "smeta.lang";
 const readLang = () => (localStorage.getItem(LANG_KEY) === "az" ? "az" : "en");
 
-const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
+const Auth = ({ mode, lang, setLang, onMode, onEnter, onDone }) => {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -202,6 +208,13 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
           )}
         </section>
         <section className="login-form">
+          {!accepted && setLang ? (
+            <div className="auth-lang" role="group" aria-label={copy[lang].language}>
+              {[["en", "EN"], ["az", "AZ"]].map(([code, label]) => (
+                <button key={code} type="button" className={lang === code ? "on" : ""} onClick={() => setLang(code)}>{label}</button>
+              ))}
+            </div>
+          ) : null}
           <div key={mode} className="auth-panel">
             <div>
               <h2>{creating ? text.create : text.signIn}</h2>
@@ -235,15 +248,20 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
                 <button
                   type="button"
                   className="demo-link"
+                  disabled={busy}
                   onClick={() => {
                     setError("");
                     setEmail(DEMO.email);
                     setPassword(DEMO.password);
-                    login(DEMO).then(finish).catch(() => setError(text.errGeneric));
+                    setBusy(true);
+                    login(DEMO).then(finish).catch(() => { setError(text.errGeneric); setBusy(false); });
                   }}
                 >
-                  {text.demo}
-                  <span>{DEMO.email}</span>
+                  <div>
+                    {text.demo}
+                    <span>{DEMO.email}</span>
+                  </div>
+                  <ArrowRight size={15} />
                 </button>
               )}
               <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
@@ -252,12 +270,6 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
                 {busy ? null : <ArrowRight size={16} />}
               </button>
             </form>
-            <p className="switch-auth">
-              {creating ? `${text.haveAccount} ` : `${text.newHere} `}
-              <button type="button" onClick={() => onMode(creating ? "login" : "signup")}>
-                {creating ? text.signIn : text.create}
-              </button>
-            </p>
           </div>
         </section>
       </div>
@@ -266,10 +278,11 @@ const Auth = ({ mode, lang, onMode, onEnter, onDone }) => {
 };
 
 // Shown on first sign in (or after an admin password reset) to set a new password.
-const FirstReset = ({ lang, onDone, onLogout }) => {
+const FirstReset = ({ lang, setLang, onDone, onLogout }) => {
   const text = copy[lang].auth;
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event) => {
@@ -287,26 +300,42 @@ const FirstReset = ({ lang, onDone, onLogout }) => {
     }
   };
   return (
-    <div className="login is-open">
+    <div className="login">
       <div className="login-shell">
-        <section className="login-art is-open">
+        <section className="login-art">
           <Brand onDark hint={copy[lang].product} />
           <div className="login-pitch"><h1>{text.resetTitle}</h1><p className="lede">{text.resetLead}</p></div>
+          <p className="login-art-foot">{copy[lang].independent}</p>
         </section>
         <section className="login-form">
+          {setLang ? (
+            <div className="auth-lang" role="group" aria-label={copy[lang].language}>
+              {[["en", "EN"], ["az", "AZ"]].map(([code, label]) => (
+                <button key={code} type="button" className={lang === code ? "on" : ""} onClick={() => setLang(code)}>{label}</button>
+              ))}
+            </div>
+          ) : null}
           <div className="auth-panel">
             <div><h2>{text.resetTitle}</h2><p className="lede">{text.resetLead}</p></div>
             <form className="form" onSubmit={submit}>
               {error ? <div className="banner" role="alert">{error}</div> : null}
               <label className="field"><span>{text.newPassword}</span>
-                <input className="input" type="password" required minLength={8} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+                <div className="password-wrap">
+                  <input className="input" type={show ? "text" : "password"} required minLength={8} autoComplete="new-password" placeholder={text.passwordPh} value={password} onChange={(e) => setPassword(e.target.value)} />
+                  <button type="button" onClick={() => setShow((value) => !value)}>{show ? text.hide : text.show}</button>
+                </div>
+              </label>
               <label className="field"><span>{text.confirmPassword}</span>
-                <input className="input" type="password" required minLength={8} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></label>
+                <div className="password-wrap">
+                  <input className="input" type={show ? "text" : "password"} required minLength={8} autoComplete="new-password" placeholder={text.passwordPh} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+                  <button type="button" onClick={() => setShow((value) => !value)}>{show ? text.hide : text.show}</button>
+                </div>
+              </label>
               <button className="btn btn-primary btn-block" type="submit" disabled={busy}>
                 {busy ? <span className="spinner" /> : null}{busy ? text.wait : text.resetCta}
               </button>
             </form>
-            <p className="switch-auth"><button type="button" onClick={onLogout}>{copy[lang].nav ? copy[lang].signOut : "Sign out"}</button></p>
+            <p className="switch-auth"><button type="button" onClick={onLogout}>{copy[lang].signOut}</button></p>
           </div>
         </section>
       </div>
@@ -354,29 +383,97 @@ const StatusCell = ({ line, text, onGap }) => (
 );
 
 // Typed norm search: code or words, in English or Azerbaijani.
-const NormSearch = ({ text, lang, value, onPick, autoFocus = false }) => {
+const NormSearch = ({ text, lang, value, choices = null, onPick, autoFocus = false }) => {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  const chosen = value ? listNorms().find((norm) => norm.code === value) : null;
-  const results = open ? searchNorms(query, 8) : [];
-  const label = (norm) => `${norm.code} ${lang === "az" ? norm.name_az : norm.name_en}`;
+  const [asyncResults, setAsyncResults] = useState([]);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const pool = Array.isArray(choices) && choices.length ? choices : (!usingCloudStore() ? listNorms() : []);
+
+  useEffect(() => {
+    if (!open || pool.length) return undefined;
+    let alive = true;
+    Promise.resolve(searchNorms(query, 8))
+      .then((list) => { if (alive && Array.isArray(list)) setAsyncResults(list); })
+      .catch(() => { if (alive) setAsyncResults([]); });
+    return () => { alive = false; };
+  }, [open, query, pool.length]);
+
+  const localResults = (() => {
+    if (!open || !pool.length) return [];
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return pool.slice(0, 8);
+    const words = q.split(/\s+/).filter(Boolean);
+    return pool
+      .map((norm) => {
+        const hay = `${norm.code || ""} ${norm.name_en || ""} ${norm.name_az || ""} ${norm.section_en || ""} ${norm.section_az || ""}`.toLowerCase();
+        const codeHit = String(norm.code || "").toLowerCase().startsWith(q) ? 10 : 0;
+        const hits = words.filter((word) => hay.includes(word)).length;
+        return { norm, score: codeHit + hits };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((item) => item.norm);
+  })();
+
+  const results = pool.length ? localResults : asyncResults;
+  const chosen = value
+    ? (pool.find((norm) => norm.code === value)
+      || asyncResults.find((norm) => norm.code === value)
+      || listNorms().find((norm) => norm.code === value))
+    : null;
+  const label = (norm) => `${norm.code} — ${lang === "az" ? norm.name_az : norm.name_en}`;
+  const pickNorm = (code) => {
+    onPick(code);
+    setOpen(false);
+    setQuery("");
+    setActiveIdx(0);
+  };
+
   return (
     <div className="norm-search">
       <Search size={14} />
       <input
-        value={open ? query : (chosen ? label(chosen) : "")}
+        value={open ? query : (chosen ? label(chosen) : (value || ""))}
         placeholder={text.searchNorm}
         autoFocus={autoFocus}
-        onFocus={() => { setQuery(""); setOpen(true); }}
-        onBlur={() => window.setTimeout(() => setOpen(false), 150)}
-        onChange={(event) => setQuery(event.target.value)}
+        onFocus={() => { setQuery(""); setActiveIdx(0); setOpen(true); }}
+        onBlur={() => window.setTimeout(() => setOpen(false), 160)}
+        onChange={(event) => { setQuery(event.target.value); setActiveIdx(0); }}
+        onKeyDown={(event) => {
+          if (!open) return;
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setActiveIdx((i) => Math.min(Math.max(0, results.length - 1), i + 1));
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveIdx((i) => Math.max(0, i - 1));
+          } else if (event.key === "Enter" && results[activeIdx]) {
+            event.preventDefault();
+            pickNorm(results[activeIdx].code);
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            setOpen(false);
+          }
+        }}
         aria-label={text.searchNorm}
       />
+      {open && query ? (
+        <button type="button" className="norm-clear" aria-label={text.dismiss} onMouseDown={(event) => { event.preventDefault(); setQuery(""); setActiveIdx(0); }}>
+          <X size={13} />
+        </button>
+      ) : null}
       {open ? (
         <ul className="norm-results" role="listbox">
-          {results.length ? results.map((norm) => (
+          {results.length ? results.map((norm, idx) => (
             <li key={norm.code}>
-              <button type="button" onMouseDown={(event) => { event.preventDefault(); onPick(norm.code); setOpen(false); }}>
+              <button
+                type="button"
+                className={idx === activeIdx ? "active" : ""}
+                onMouseEnter={() => setActiveIdx(idx)}
+                onMouseDown={(event) => { event.preventDefault(); pickNorm(norm.code); }}
+              >
                 <span className="code">{norm.code}</span>
                 <b>{lang === "az" ? norm.name_az : norm.name_en}</b>
                 <small>{norm.unit}</small>
@@ -390,32 +487,44 @@ const NormSearch = ({ text, lang, value, onPick, autoFocus = false }) => {
 };
 
 // Match a line: pick a norm, or type a reference price with a reason.
-const MatchFix = ({ line, text, lang, code, onCode, onConfirm, onManual }) => {
+const MatchFix = ({ line, text, lang, code, choices = null, onCode, onConfirm, onManual, onCancel = null, busy = false }) => {
   const [manual, setManual] = useState(false);
   const [price, setPrice] = useState("");
   const [reason, setReason] = useState("");
-  const ready = price !== "" && Number.isFinite(Number(String(price).replace(",", "."))) && reason.trim();
+  const parsedPrice = Number(String(price).replace(",", "."));
+  const ready = price !== "" && Number.isFinite(parsedPrice) && parsedPrice >= 0 && reason.trim().length > 0;
   const conf = Number(line.confidence);
   const pct = conf > 0 && conf <= 1 ? Math.round(conf * 100) : null;
   const band = conf >= 0.75 ? "hi" : conf >= 0.4 ? "mid" : "lo";
   return (
-    <div className="match-fix ai-fix">
+    <div className={`match-fix ai-fix b-${band}`}>
       <div className="ai-head">
-        <span className="ai-badge"><Sparkles size={12} strokeWidth={2.5} /> {text.aiSuggestion}</span>
-        {!manual && pct != null ? <b className={`ai-conf c-${band}`}>{text.aiConfidence(pct)}</b> : null}
+        <span className="ai-badge"><Sparkles size={12} strokeWidth={2.2} /> {text.aiSuggestion}</span>
+        <div className="ai-head-right">
+          {!manual && pct != null ? <b className={`ai-conf c-${band}`}>{text.aiConfidence(pct)}</b> : null}
+          {onCancel ? (
+            <button type="button" className="icon-close" aria-label={text.mapCancel} onClick={onCancel}><X size={14} /></button>
+          ) : null}
+        </div>
       </div>
-      <small>{manual ? text.manualHint : text.confirmHint}</small>
+      <p className="ai-hint">{manual ? text.manualHint : text.confirmHint}</p>
       {!manual && line.ai_rationale ? <p className="ai-why">{line.ai_rationale}</p> : null}
       {manual ? (
-        <div className="manual-form">
+        <form
+          className="manual-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (ready && !busy) onManual(parsedPrice, reason.trim());
+          }}
+        >
           <input className="price-input" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} placeholder={text.manualPrice(line.unit)} aria-label={text.manualPrice(line.unit)} />
           <input value={reason} onChange={(event) => setReason(event.target.value)} placeholder={text.manualReason} aria-label={text.manualReason} />
-          <button type="button" className="btn btn-soft" disabled={!ready} onClick={() => onManual(Number(String(price).replace(",", ".")), reason)}><Check size={14} /> {text.save}</button>
-        </div>
+          <button type="submit" className="btn btn-primary btn-sm" disabled={!ready || busy}><Check size={14} /> {text.save}</button>
+        </form>
       ) : (
-        <div>
-          <NormSearch text={text} lang={lang} value={code} onPick={onCode} />
-          <button type="button" className="btn btn-soft" onClick={onConfirm}><Check size={14} /> {text.confirm}</button>
+        <div className="ai-pick-row">
+          <NormSearch text={text} lang={lang} value={code} choices={choices} onPick={onCode} />
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy || !code} onClick={onConfirm}><Check size={14} /> {text.confirm}</button>
         </div>
       )}
       <button type="button" className="link-btn small" onClick={() => setManual((v) => !v)}>{manual ? text.useNorm : text.enterPrice}</button>
@@ -424,19 +533,32 @@ const MatchFix = ({ line, text, lang, code, onCode, onConfirm, onManual }) => {
 };
 
 // Correct quantity, unit or contractor price. The file's values stay on record.
-const LineEditor = ({ line, text, onSave, onCancel }) => {
-  const [qty, setQty] = useState(line.qty);
-  const [unit, setUnit] = useState(line.unit);
+const LineEditor = ({ line, text, onSave, onCancel, busy = false }) => {
+  const [qty, setQty] = useState(String(line.qty ?? ""));
+  const [unit, setUnit] = useState(String(line.unit ?? ""));
   const [rate, setRate] = useState(line.contractor_rate ?? "");
-  const num = (v) => String(v).replace(",", ".");
+  const num = (v) => String(v).trim().replace(",", ".");
+  const parsedQty = Number(num(qty));
+  const parsedRate = String(rate).trim() === "" ? null : Number(num(rate));
+  const valid = Number.isFinite(parsedQty) && parsedQty > 0 && (parsedRate === null || (Number.isFinite(parsedRate) && parsedRate >= 0));
   return (
-    <div className="line-editor">
-      <label><span>{text.qty}</span><input inputMode="decimal" value={qty} onChange={(event) => setQty(event.target.value)} /></label>
-      <label><span>{text.unit}</span><input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
-      <label><span>{text.theirRate}</span><input inputMode="decimal" value={rate} placeholder={text.noPrice} onChange={(event) => setRate(event.target.value)} /></label>
-      <button type="button" className="btn btn-soft" onClick={() => onSave({ qty: num(qty), unit, contractor_rate: rate === "" ? null : num(rate) })}><Check size={14} /> {text.save}</button>
-      <button type="button" className="link-btn small" onClick={onCancel}>{text.mapCancel}</button>
-    </div>
+    <form
+      className="line-editor"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (valid && !busy) onSave({ qty: parsedQty, unit: unit.trim(), contractor_rate: parsedRate });
+      }}
+    >
+      <div className="line-editor-fields">
+        <label><span>{text.qty}</span><input inputMode="decimal" value={qty} onChange={(event) => setQty(event.target.value)} /></label>
+        <label><span>{text.unit}</span><input value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
+        <label><span>{text.theirRate}</span><input inputMode="decimal" value={rate} placeholder={text.noPrice} onChange={(event) => setRate(event.target.value)} /></label>
+      </div>
+      <div className="line-editor-actions">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>{text.mapCancel}</button>
+        <button type="submit" className="btn btn-primary btn-sm" disabled={!valid || busy}><Check size={14} /> {text.save}</button>
+      </div>
+    </form>
   );
 };
 
@@ -495,8 +617,19 @@ const ConfirmAllDialog = ({ review, text, onConfirm, onClose }) => {
     { key: "mid", label: text.bandMid, n: band(0.3, 0.6) },
     { key: "low", label: text.bandLow, n: band(-1, 0.3) },
   ];
+  useEffect(() => {
+    const onKey = (event) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return createPortal(
-    <div className="map-overlay" role="dialog" aria-modal="true" aria-label={text.confirmAllTitle}>
+    <div
+      className="map-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={text.confirmAllTitle}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
       <div className="confirm-dialog">
         <h2>{text.confirmAllTitle}</h2>
         <p>{text.confirmAllLead}</p>
@@ -530,7 +663,7 @@ const ReadingCard = ({ review, text, onAdjust }) => {
           <b>{text.readTitle}</b>
           <span>{text.readSummary(r.lines || 0, 1, Number(r.sheets) || 1)}.</span>
         </div>
-        {onAdjust ? <button type="button" className="btn btn-ghost" onClick={onAdjust}>{text.adjustColumns}</button> : null}
+        {review.can_remap && onAdjust ? <button type="button" className="btn btn-ghost" onClick={onAdjust}>{text.adjustColumns}</button> : null}
       </section>
     );
   }
@@ -550,7 +683,7 @@ const ReadingCard = ({ review, text, onAdjust }) => {
         <span>{text.readSummary(r.lines, used.length, r.sheets.length)}. {text.readLines} <Amount value={r.linesTotal} />{r.charges ? <>, {text.readCharges.toLowerCase()} <Amount value={r.charges} /></> : null}.</span>
         <small>{message}</small>
       </div>
-      {review.can_remap ? (
+      {review.can_remap && onAdjust ? (
         <button type="button" className="btn btn-ghost" onClick={onAdjust}>{text.adjustColumns}</button>
       ) : null}
     </section>
@@ -626,8 +759,20 @@ const MappingModal = ({ text, filename, inspection, failed, onApply, onClose }) 
     }
   };
 
+  useEffect(() => {
+    const onKey = (event) => { if (event.key === "Escape" && !busy) onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
+
   return createPortal(
-    <div className="map-overlay" role="dialog" aria-modal="true" aria-label={text.mapTitle}>
+    <div
+      className="map-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={text.mapTitle}
+      onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}
+    >
       <div className="map-dialog">
         <header className="map-head">
           <div>
@@ -762,18 +907,29 @@ const Review = ({ lang, review, setReview }) => {
   const [focus, setFocus] = useState("all");
   const [mapping, setMapping] = useState(null);
   const [editing, setEditing] = useState("");
+  const [rematching, setRematching] = useState("");
   const [adding, setAdding] = useState(null);
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
   const PAGE = 200;
   const [limit, setLimit] = useState(PAGE);
   const name = (line) => (lang === "az" ? line.name_az : line.name_en);
   const actor = currentUser()?.name || "";
   const section = (line) => (lang === "az" ? line.section_az : line.section_en);
   const waiting = review.lines.filter((line) => line.match === "needs_review").length;
+  const cloud = usingCloudStore();
   const apply = async (next) => {
-    const value = await next;
-    if (value?.snapshot) setReview(value.snapshot);
-    else if (value) setReview(value);
+    setActionBusy(true);
+    try {
+      const value = await next;
+      if (value?.snapshot) setReview(value.snapshot);
+      else if (value && typeof value === "object") setReview(value);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : text.apiDown);
+    } finally {
+      setActionBusy(false);
+    }
   };
   const scope = review.scope || [];
   const count = (id) => review.lines.filter(FILTERS[id]).length + (id === "gap" ? scope.length : 0);
@@ -796,30 +952,57 @@ const Review = ({ lang, review, setReview }) => {
           {review.source === "sample" ? (
             <button type="button" className="btn btn-ghost" onClick={() => apply(resetSample())}>{text.reset}</button>
           ) : null}
-          {waiting ? (
-            <button type="button" className="btn btn-primary" onClick={() => setConfirmingAll(true)}>
-              <Check size={15} /> {text.confirmAllButton}
-            </button>
-          ) : null}
-          {["xlsx", "csv", "pdf", "docx"].map((fmt) => (
+          {cloud && waiting ? (
             <button
-              key={fmt}
               type="button"
-              className={`btn ${fmt === "pdf" && choice ? "btn-primary" : "btn-ghost"}`}
+              className="btn btn-ghost"
+              disabled={aiBusy || actionBusy}
               onClick={async () => {
+                setAiBusy(true);
                 try {
-                  const { downloadReport } = await import("./engine/activeStore.js");
-                  await downloadReport(review.id, fmt, lang);
-                } catch {
-                  if (fmt === "csv") downloadBlob(`${review.title_en.replace(/\.(csv|txt|xlsx?|xlsm|pdf|docx?)$/i, "")} check.csv`, reportCsv(review.id), "text/csv");
-                  else if (fmt === "pdf") exportPdf();
-                  else toast(text.apiDown);
+                  const next = await runAiMatch(review.id);
+                  if (next) {
+                    setReview(next);
+                    toast(text.aiMatchDone);
+                  }
+                } catch (err) {
+                  toast(err instanceof Error ? err.message : text.apiDown);
+                } finally {
+                  setAiBusy(false);
                 }
               }}
             >
-              <Download size={15} /> {fmt.toUpperCase()}
+              {aiBusy ? <span className="spinner dark" /> : <Sparkles size={15} />}
+              {aiBusy ? text.aiMatching : text.runAiMatch}
             </button>
-          ))}
+          ) : null}
+          {waiting ? (
+            <button type="button" className="btn btn-primary" disabled={actionBusy} onClick={() => setConfirmingAll(true)}>
+              <Check size={15} /> {text.confirmAllButton}
+            </button>
+          ) : null}
+          <div className="export-group" role="group" aria-label={text.exportLabel}>
+            <span className="export-label" aria-hidden="true"><Download size={14} /></span>
+            {["xlsx", "csv", "pdf", "docx"].map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                className={fmt === "pdf" && choice ? "on" : ""}
+                onClick={async () => {
+                  try {
+                    const { downloadReport } = await import("./engine/activeStore.js");
+                    await downloadReport(review.id, fmt, lang);
+                  } catch {
+                    if (fmt === "csv") downloadBlob(`${review.title_en.replace(/\.(csv|txt|xlsx?|xlsm|pdf|docx?)$/i, "")} check.csv`, reportCsv(review.id), "text/csv");
+                    else if (fmt === "pdf") exportPdf();
+                    else toast(text.apiDown);
+                  }
+                }}
+              >
+                {fmt.toUpperCase()}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
@@ -827,11 +1010,18 @@ const Review = ({ lang, review, setReview }) => {
         review={review}
         text={text}
         waiting={waiting}
-        onBulk={(min) => {
-          const result = confirmMatches(min, review.id, actor);
-          if (result) {
-            setReview(result.snapshot);
-            toast(text.bulkDone(result.count));
+        onBulk={async (min) => {
+          setActionBusy(true);
+          try {
+            const result = await confirmMatches(min, review.id, actor);
+            if (result?.snapshot) {
+              setReview(result.snapshot);
+              toast(text.bulkDone(result.count));
+            }
+          } catch (err) {
+            toast(err instanceof Error ? err.message : text.apiDown);
+          } finally {
+            setActionBusy(false);
           }
         }}
       />
@@ -839,10 +1029,14 @@ const Review = ({ lang, review, setReview }) => {
       <ReadingCard
         review={review}
         text={text}
-        onAdjust={async () => {
-          const inspection = await inspectProject(review.id);
-          if (inspection) setMapping({ inspection });
-        }}
+        onAdjust={review.can_remap ? async () => {
+          try {
+            const inspection = await inspectProject(review.id);
+            if (inspection) setMapping({ inspection });
+          } catch (err) {
+            toast(err instanceof Error ? err.message : text.apiDown);
+          }
+        } : null}
       />
       {mapping ? (
         <MappingModal
@@ -920,13 +1114,13 @@ const Review = ({ lang, review, setReview }) => {
         </div>
         <table className="lines-table">
           <colgroup>
-            <col style={{ width: "31%" }} />
-            <col style={{ width: "7%" }} />
+            <col style={{ width: "36%" }} />
+            <col style={{ width: "6%" }} />
             <col style={{ width: "8%" }} />
-            <col style={{ width: "11%" }} />
-            <col style={{ width: "11%" }} />
-            <col style={{ width: "14%" }} />
-            <col style={{ width: "18%" }} />
+            <col style={{ width: "10%" }} />
+            <col style={{ width: "10%" }} />
+            <col style={{ width: "13%" }} />
+            <col style={{ width: "17%" }} />
           </colgroup>
           <thead>
             <tr>
@@ -960,7 +1154,9 @@ const Review = ({ lang, review, setReview }) => {
                       {line.manual_rate != null ? (
                         <span className="row-note manual">
                           {text.manualNote(money(line.manual_rate), line.manual_reason)}
-                          <button type="button" className="link-btn small" onClick={() => apply(clearManualRate(line.id, review.id))}>{text.undo}</button>
+                          {!cloud ? (
+                            <button type="button" className="link-btn small" onClick={() => apply(clearManualRate(line.id, review.id))}>{text.undo}</button>
+                          ) : null}
                         </span>
                       ) : null}
                       {line.original ? (
@@ -973,25 +1169,64 @@ const Review = ({ lang, review, setReview }) => {
                         </span>
                       ) : null}
                       {line.confirmed_by && !line.added_by ? <span className="row-note ok"><Check size={12} /> {line.confirmed_by}</span> : null}
+                      <div className="row-actions-bar">
+                        <button
+                          type="button"
+                          className={`edit-btn${editing === line.id ? " on" : ""}`}
+                          onClick={() => {
+                            if (editing === line.id) setEditing("");
+                            else { setEditing(line.id); setRematching(""); }
+                          }}
+                          aria-label={text.editValues}
+                        >
+                          <Pencil size={12} /> {text.editValues}
+                        </button>
+                        {line.match !== "needs_review" ? (
+                          <button
+                            type="button"
+                            className={`edit-btn${rematching === line.id ? " on" : ""}`}
+                            onClick={() => {
+                              if (rematching === line.id) setRematching("");
+                              else { setRematching(line.id); setEditing(""); }
+                            }}
+                          >
+                            <Sparkles size={12} /> {text.changeNorm}
+                          </button>
+                        ) : null}
+                      </div>
                       {editing === line.id ? (
                         <LineEditor
                           line={line}
                           text={text}
+                          busy={actionBusy}
                           onCancel={() => setEditing("")}
-                          onSave={(patch) => { apply(editLine(line.id, patch, review.id, actor)); setEditing(""); toast(text.lineEdited); }}
+                          onSave={async (patch) => {
+                            await apply(editLine(line.id, patch, review.id, actor));
+                            setEditing("");
+                            toast(text.lineEdited);
+                          }}
                         />
-                      ) : (
-                        <button type="button" className="edit-btn" onClick={() => setEditing(line.id)} aria-label={text.editValues}><Pencil size={12} /> {text.editValues}</button>
-                      )}
-                      {line.match === "needs_review" ? (
+                      ) : null}
+                      {(line.match === "needs_review" || rematching === line.id) && editing !== line.id ? (
                         <MatchFix
                           line={line}
                           text={text}
                           lang={lang}
                           code={codes[line.id] || line.code}
+                          choices={review.norm_choices}
+                          busy={actionBusy}
+                          onCancel={line.match !== "needs_review" ? () => setRematching("") : null}
                           onCode={(picked) => setCodes({ ...codes, [line.id]: picked })}
-                          onConfirm={() => { apply(confirmLine(line.id, codes[line.id] || line.code, review.id, actor)); toast(text.toastConfirmed); }}
-                          onManual={(price, reason) => { apply(setManualRate(line.id, price, reason, review.id, actor)); toast(text.manualSaved); }}
+                          onConfirm={async () => {
+                            await apply(confirmLine(line.id, codes[line.id] || line.code, review.id, actor));
+                            setRematching("");
+                            toast(text.toastConfirmed);
+                          }}
+                          onManual={async (price, reason) => {
+                            await apply(setManualRate(line.id, price, reason, review.id, actor));
+                            setRematching("");
+                            toast(text.manualSaved);
+                          }}
                         />
                       ) : null}
                     </td>
@@ -1016,7 +1251,9 @@ const Review = ({ lang, review, setReview }) => {
                       <span className="code">{item.code}</span>
                       <span className="work-name">{lang === "az" ? item.name_az : item.name_en}</span>
                       <span className="row-note">{text.scopeRow}</span>
-                      <button type="button" className="link-btn small" onClick={() => setAdding({ name: lang === "az" ? item.name_az : item.name_en, code: item.code, unit: item.unit })}><Plus size={12} /> {text.addAsMissing}</button>
+                      {!cloud ? (
+                        <button type="button" className="link-btn small" onClick={() => setAdding({ name: lang === "az" ? item.name_az : item.name_en, code: item.code, unit: item.unit })}><Plus size={12} /> {text.addAsMissing}</button>
+                      ) : null}
                     </td>
                     <td />
                     <td />
@@ -1033,21 +1270,27 @@ const Review = ({ lang, review, setReview }) => {
             ) : null}
           </tbody>
         </table>
-        <div className="add-line-bar">
-          <button type="button" className="btn btn-ghost" onClick={() => setAdding({})}><Plus size={15} /> {text.addLineTitle}</button>
-        </div>
-        {adding ? (
+        {!cloud ? (
+          <div className="add-line-bar">
+            <button type="button" className="btn btn-ghost" onClick={() => setAdding({})}><Plus size={15} /> {text.addLineTitle}</button>
+          </div>
+        ) : null}
+        {adding && !cloud ? (
           <AddLineForm
             text={text}
             lang={lang}
             initial={adding}
             onCancel={() => setAdding(null)}
-            onAdd={(fields) => {
-              const next = addLine(fields, review.id, actor);
-              if (next) {
-                setReview(next);
-                setAdding(null);
-                toast(text.lineAdded);
+            onAdd={async (fields) => {
+              try {
+                const next = await addLine(fields, review.id, actor);
+                if (next) {
+                  setReview(next);
+                  setAdding(null);
+                  toast(text.lineAdded);
+                }
+              } catch (err) {
+                toast(err instanceof Error ? err.message : text.apiDown);
               }
             }}
           />
@@ -1057,13 +1300,20 @@ const Review = ({ lang, review, setReview }) => {
             review={review}
             text={text}
             onClose={() => setConfirmingAll(false)}
-            onConfirm={() => {
-              const result = confirmAll(review.id, actor);
-              if (result) {
-                setReview(result.snapshot);
-                toast(text.bulkDone(result.count));
+            onConfirm={async () => {
+              setActionBusy(true);
+              try {
+                const result = await confirmAll(review.id, actor);
+                if (result?.snapshot) {
+                  setReview(result.snapshot);
+                  toast(text.bulkDone(result.count));
+                }
+              } catch (err) {
+                toast(err instanceof Error ? err.message : text.apiDown);
+              } finally {
+                setActionBusy(false);
+                setConfirmingAll(false);
               }
-              setConfirmingAll(false);
             }}
           />
         ) : null}
@@ -1125,22 +1375,29 @@ const DecisionPill = ({ choice, text }) => (
   <span className={`decision-pill d-${choice || "none"}`}>{text.decided[choice] || text.decided.none}</span>
 );
 
-const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear, focusUpload = false }) => {
+const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear }) => {
   const text = copy[lang];
+  const cloud = usingCloudStore();
   const [reading, setReading] = useState(false);
   const [readingName, setReadingName] = useState("");
   const [fileError, setFileError] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [filter, setFilter] = useState("all");
+  const [query, setQuery] = useState("");
   const [asking, setAsking] = useState("");
   const [mapping, setMapping] = useState(null);
   const fileRef = useRef(null);
   const projects = review.projects || [];
   const uploads = projects.filter((item) => item.source === "upload").length;
   const openCount = projects.filter((item) => !item.decision).length;
+  const q = query.trim().toLowerCase();
   const shown = projects.filter((item) => {
-    if (filter === "open") return !item.decision;
-    if (filter === "done") return Boolean(item.decision);
+    if (filter === "open" && item.decision) return false;
+    if (filter === "done" && !item.decision) return false;
+    if (q) {
+      const hay = `${item.title_en || ""} ${item.title_az || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
     return true;
   });
 
@@ -1177,11 +1434,11 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear, focusUploa
     <div className="page">
       <header className="page-head">
         <div>
-          <h1>{text.tendersTitle}</h1>
+          <h1>{text.nav.projects}</h1>
           <p>{projects.length} {text.journeyFiles}, {openCount} {text.filterOpen.toLowerCase()}</p>
         </div>
         <div className="head-actions">
-          {uploads ? (
+          {!cloud && uploads ? (
             <button
               type="button"
               className={`btn ${asking === "all" ? "btn-danger" : "btn-ghost"}`}
@@ -1262,7 +1519,7 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear, focusUploa
             {text.formats.map((format) => <span key={format}>{format}</span>)}
           </div>
           {fileError ? <div className="banner" role="alert">{fileError}</div> : null}
-          <p className="privacy"><Lock size={13} /> {text.privacy}</p>
+          <p className="privacy"><Lock size={13} /> {cloud ? text.privacyCloud : text.privacy}</p>
         </div>
         <aside className="upload-help">
           <h2>{text.fileNeeds}</h2>
@@ -1299,7 +1556,6 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear, focusUploa
               </button>
             ))}
           </div>
-          {focusUpload ? <p className="help-note">{text.uploadLead || text.fileNeedsNote}</p> : null}
         </aside>
       </section>
 
@@ -1314,6 +1570,16 @@ const Tenders = ({ lang, review, onOpen, onUpload, onRemove, onClear, focusUploa
               {label} <em>{count}</em>
             </button>
           ))}
+        </div>
+        <div className="norm-filter">
+          <Search size={14} />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={text.filterProjects}
+            aria-label={text.filterProjects}
+          />
         </div>
       </div>
 
@@ -1391,8 +1657,13 @@ const IndexPanel = ({ text, prefs, applyPrefs }) => {
   };
   const years = prefs.tenderYear - prefs.baseYear;
   return (
-    <section className="card settings-panel">
-      <h2>{text.indexTitle}</h2>
+    <section id="settings-index" className="card settings-panel">
+      <div className="settings-panel-head">
+        <div>
+          <h2>{text.indexTitle}</h2>
+        </div>
+        <span className="factor-pill">× {prefs.index.toFixed(4)}</span>
+      </div>
       <div className="setting-row">
         <span>{text.baseYear}</span>
         <select className="select" value={prefs.baseYear} onChange={(event) => applyPrefs({ baseYear: Number(event.target.value) })}>
@@ -1427,139 +1698,222 @@ const IndexPanel = ({ text, prefs, applyPrefs }) => {
 const SettingsPage = ({ lang, setLang, user, setUser, onLogout, setReview }) => {
   const text = copy[lang];
   const prefs = readPrefs();
+  const cloud = usingCloudStore();
   const [name, setName] = useState(user.name);
   const [priceNote, setPriceNote] = useState("");
+  const [activeSection, setActiveSection] = useState("account");
   const priceRef = useRef(null);
   const initials = user.name.split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "SY";
+  const roleLabel = { admin: text.roleAdmin, viewer: text.roleViewer, analyst: text.roleAnalyst }[user.role] || text.roleAnalyst;
+  const sections = [
+    { id: "account", label: text.account, Icon: User },
+    { id: "platform", label: text.platform, Icon: SlidersHorizontal },
+    { id: "index", label: text.indexTitle, Icon: TrendingUp },
+    { id: "rules", label: text.rulesTitle, Icon: ShieldCheck },
+    ...(!cloud ? [{ id: "data", label: text.dataTitle, Icon: Database }] : []),
+  ];
 
-  const applyPrefs = (patch) => {
+  const jumpTo = (id) => {
+    setActiveSection(id);
+    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const applyPrefs = async (patch) => {
     savePrefs(patch);
-    setReview(snapshot());
+    try {
+      const next = await snapshot();
+      if (next && typeof next === "object") setReview(next);
+    } catch {
+      // prefs already persisted locally
+    }
   };
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <header className="page-head">
         <div>
           <h1>{text.settingsTitle}</h1>
+          <p>{text.settingsLead}</p>
         </div>
       </header>
-      <div className="settings-stack">
-        <section className="card settings-panel">
-          <div className="account-top">
-            <span className="avatar person">{initials}</span>
-            <div>
-              <strong>{user.name}</strong>
-              <span>{user.email}</span>
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label={text.settingsTitle}>
+          {sections.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className={activeSection === id ? "active" : ""}
+              onClick={() => jumpTo(id)}
+            >
+              <Icon size={16} /> {label}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-stack">
+          <section id="settings-account" className="card settings-panel">
+            <div className="settings-panel-head">
+              <div>
+                <h2>{text.account}</h2>
+                <p>{text.accountLead}</p>
+              </div>
             </div>
-            <button type="button" className="btn btn-ghost" onClick={onLogout}><LogOut size={15} /> {text.signOut}</button>
-          </div>
-          <form
-            className="name-row"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              const next = await renameUser(name);
-              if (next) { setUser(next); toast(text.toastNamed); }
-            }}
-          >
-            <input className="input" aria-label={text.auth.name} value={name} onChange={(event) => setName(event.target.value)} />
-            <button type="submit" className="btn btn-primary">{text.saveName}</button>
-          </form>
-        </section>
-        <section className="card settings-panel">
-          <h2>{text.platform}</h2>
-          <div className="setting-row">
-            <span>{text.appearance}</span>
-            <Choice
-              value={prefs.theme === "dark" ? "dark" : "light"}
-              options={THEMES}
-              format={(value) => (value === "dark" ? text.themeDark : text.themeLight)}
-              onPick={(theme) => applyPrefs({ theme })}
-            />
-          </div>
-          <div className="setting-row">
-            <span>{text.language}</span>
-            <Choice
-              value={lang}
-              options={["en", "az"]}
-              format={(value) => (value === "az" ? text.azerbaijani : text.english)}
-              onPick={setLang}
-            />
-          </div>
-        </section>
-        <IndexPanel text={text} prefs={prefs} applyPrefs={applyPrefs} />
-        <section className="card settings-panel">
-          <h2>{text.rulesTitle}</h2>
-          <div className="setting-row">
-            <span>{text.underLabel}</span>
-            <Choice value={prefs.under} options={UNDERS} format={pct} onPick={(under) => applyPrefs({ under })} />
-          </div>
-          <div className="setting-row">
-            <span>{text.overLabel}</span>
-            <Choice value={prefs.over} options={OVERS} format={(value) => `+${value}%`} onPick={(over) => applyPrefs({ over })} />
-          </div>
-          <div className="setting-row">
-            <span>{text.severeLabel}</span>
-            <Choice value={prefs.severe} options={SEVERES} format={pct} onPick={(severe) => applyPrefs({ severe })} />
-          </div>
-          <div className="setting-row">
-            <span>{text.issues.arithmetic}</span>
-            <Choice value={prefs.redArithmetic} options={[true, false]} format={(value) => (String(value) === "true" ? text.on : text.off)} onPick={(redArithmetic) => applyPrefs({ redArithmetic })} />
-          </div>
-          <div className="setting-row">
-            <span>{text.issues.gap}</span>
-            <Choice value={prefs.redGap} options={[true, false]} format={(value) => (String(value) === "true" ? text.on : text.off)} onPick={(redGap) => applyPrefs({ redGap })} />
-          </div>
-          <div className="setting-row">
-            <span>{text.scopeSetting}</span>
-            <Choice value={prefs.scopeOn} options={[true, false]} format={(value) => (String(value) === "true" ? text.on : text.off)} onPick={(scopeOn) => applyPrefs({ scopeOn })} />
-          </div>
-          <div className="setting-row">
-            <span>{text.reportSetting}</span>
-            <Choice value={prefs.reportLines} options={["all", "flagged"]} format={(value) => (value === "flagged" ? text.reportFlagged : text.reportAll)} onPick={(reportLines) => applyPrefs({ reportLines })} />
-          </div>
-          <div className="settings-actions">
-            <button type="button" className="btn btn-ghost" onClick={() => applyPrefs({
-              under: DEFAULT_PREFS.under,
-              over: DEFAULT_PREFS.over,
-              severe: DEFAULT_PREFS.severe,
-              redArithmetic: DEFAULT_PREFS.redArithmetic,
-              redGap: DEFAULT_PREFS.redGap,
-              scopeOn: DEFAULT_PREFS.scopeOn,
-              reportLines: DEFAULT_PREFS.reportLines,
-              workType: DEFAULT_PREFS.workType,
-            })}>{text.resetRules}</button>
-          </div>
-        </section>
-        <section className="card settings-panel">
-          <h2>{text.dataTitle}</h2>
-          <div className="settings-actions data-actions">
-            <button type="button" className="btn btn-ghost" onClick={() => priceRef.current?.click()}>{text.loadPrices}{priceNote ? ` (${priceNote})` : ""}</button>
-            <button type="button" className="btn btn-ghost" onClick={() => { resetAllNorms(); setPriceNote(""); setReview(snapshot()); }}>{text.resetBook}</button>
-            <button type="button" className="btn btn-ghost" onClick={() => setReview(clearUploads())}>{text.clearUploads}</button>
-            <input
-              ref={priceRef}
-              className="file-input"
-              type="file"
-              accept=".csv,text/csv"
-              onChange={async (event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (!file) return;
-                const count = importNormPrices(await file.text());
-                setPriceNote(String(count));
-                toast(text.toastPrices);
-                setReview(snapshot());
+            <div className="account-top">
+              <span className="avatar person">{initials}</span>
+              <div>
+                <strong>{user.name}</strong>
+                <span>{user.email}</span>
+              </div>
+              <span className="tag">{roleLabel}</span>
+              <button type="button" className="btn btn-ghost" onClick={onLogout}><LogOut size={15} /> {text.signOut}</button>
+            </div>
+            <form
+              className="name-row"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const next = await renameUser(name);
+                if (next) { setUser(next); toast(text.toastNamed); }
               }}
-            />
-          </div>
-        </section>
+            >
+              <label>
+                <span>{text.displayName}</span>
+                <input className="input" value={name} onChange={(event) => setName(event.target.value)} />
+              </label>
+              <button type="submit" className="btn btn-primary">{text.saveName}</button>
+            </form>
+          </section>
+          <section id="settings-platform" className="card settings-panel">
+            <div className="settings-panel-head">
+              <div>
+                <h2>{text.platform}</h2>
+                <p>{text.platformLead}</p>
+              </div>
+            </div>
+            <div className="setting-row">
+              <span>{text.appearance}</span>
+              <Choice
+                value={prefs.theme === "dark" ? "dark" : "light"}
+                options={THEMES}
+                format={(value) => (value === "dark" ? text.themeDark : text.themeLight)}
+                onPick={(theme) => applyPrefs({ theme })}
+              />
+            </div>
+            <div className="setting-row">
+              <span>{text.language}</span>
+              <Choice
+                value={lang}
+                options={["en", "az"]}
+                format={(value) => (value === "az" ? text.azerbaijani : text.english)}
+                onPick={setLang}
+              />
+            </div>
+          </section>
+          <IndexPanel text={text} prefs={prefs} applyPrefs={applyPrefs} />
+          <section id="settings-rules" className="card settings-panel">
+            <div className="settings-panel-head">
+              <div>
+                <h2>{text.rulesTitle}</h2>
+                <p>{text.rulesLead}</p>
+              </div>
+            </div>
+            <div className="setting-row">
+              <span>{text.underLabel}</span>
+              <Choice value={prefs.under} options={UNDERS} format={pct} onPick={(under) => applyPrefs({ under })} />
+            </div>
+            <div className="setting-row">
+              <span>{text.overLabel}</span>
+              <Choice value={prefs.over} options={OVERS} format={(value) => `+${value}%`} onPick={(over) => applyPrefs({ over })} />
+            </div>
+            <div className="setting-row">
+              <span>{text.severeLabel}</span>
+              <Choice value={prefs.severe} options={SEVERES} format={pct} onPick={(severe) => applyPrefs({ severe })} />
+            </div>
+            <div className="setting-row">
+              <span>{text.issues.arithmetic}</span>
+              <Choice value={prefs.redArithmetic} options={[true, false]} format={(value) => (String(value) === "true" ? text.on : text.off)} onPick={(redArithmetic) => applyPrefs({ redArithmetic })} />
+            </div>
+            <div className="setting-row">
+              <span>{text.issues.gap}</span>
+              <Choice value={prefs.redGap} options={[true, false]} format={(value) => (String(value) === "true" ? text.on : text.off)} onPick={(redGap) => applyPrefs({ redGap })} />
+            </div>
+            <div className="setting-row">
+              <span>{text.scopeSetting}</span>
+              <Choice value={prefs.scopeOn} options={[true, false]} format={(value) => (String(value) === "true" ? text.on : text.off)} onPick={(scopeOn) => applyPrefs({ scopeOn })} />
+            </div>
+            <div className="setting-row">
+              <span>{text.reportSetting}</span>
+              <Choice value={prefs.reportLines} options={["all", "flagged"]} format={(value) => (value === "flagged" ? text.reportFlagged : text.reportAll)} onPick={(reportLines) => applyPrefs({ reportLines })} />
+            </div>
+            <div className="settings-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => applyPrefs({
+                under: DEFAULT_PREFS.under,
+                over: DEFAULT_PREFS.over,
+                severe: DEFAULT_PREFS.severe,
+                redArithmetic: DEFAULT_PREFS.redArithmetic,
+                redGap: DEFAULT_PREFS.redGap,
+                scopeOn: DEFAULT_PREFS.scopeOn,
+                reportLines: DEFAULT_PREFS.reportLines,
+                workType: DEFAULT_PREFS.workType,
+              })}>{text.resetRules}</button>
+            </div>
+          </section>
+          {!cloud ? (
+            <section id="settings-data" className="card settings-panel">
+              <div className="settings-panel-head">
+                <div>
+                  <h2>{text.dataTitle}</h2>
+                  <p>{text.dataLead}</p>
+                </div>
+              </div>
+              <div className="settings-actions data-actions">
+                <button type="button" className="btn btn-ghost" onClick={() => priceRef.current?.click()}><Upload size={15} /> {text.loadPrices}{priceNote ? ` (${priceNote})` : ""}</button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={async () => {
+                    resetAllNorms();
+                    setPriceNote("");
+                    const next = await snapshot();
+                    if (next && typeof next === "object") setReview(next);
+                  }}
+                >
+                  <Database size={15} /> {text.resetBook}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-ghost-danger"
+                  onClick={async () => {
+                    const next = await clearUploads();
+                    if (next && typeof next === "object") setReview(next);
+                  }}
+                >
+                  <Trash2 size={15} /> {text.clearUploads}
+                </button>
+                <input
+                  ref={priceRef}
+                  className="file-input"
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    const count = importNormPrices(await file.text());
+                    setPriceNote(String(count));
+                    toast(text.toastPrices);
+                    const next = await snapshot();
+                    if (next && typeof next === "object") setReview(next);
+                  }}
+                />
+              </div>
+            </section>
+          ) : null}
+        </div>
       </div>
     </div>
   );
 };
 
-const DataNotice = ({ text, onLoaded }) => {
+const DataNotice = ({ text, cloud = false, onLoaded }) => {
   const pickRef = useRef(null);
   return (
     <section className="data-notice" role="note">
@@ -1582,21 +1936,27 @@ const DataNotice = ({ text, onLoaded }) => {
       </div>
       <div className="data-notice-foot">
         <code>code, labor, machinist, machine, material</code>
-        <button type="button" className="btn btn-primary" onClick={() => pickRef.current?.click()}><Upload size={15} /> {text.loadPrices}</button>
-        <input
-          ref={pickRef}
-          className="file-input"
-          type="file"
-          accept=".csv,text/csv"
-          onChange={async (event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (!file) return;
-            const count = importNormPrices(await file.text());
-            toast(`${text.toastPrices}: ${count}`);
-            onLoaded();
-          }}
-        />
+        {cloud ? (
+          <span className="meta">{text.cloudBookNote}</span>
+        ) : (
+          <>
+            <button type="button" className="btn btn-primary" onClick={() => pickRef.current?.click()}><Upload size={15} /> {text.loadPrices}</button>
+            <input
+              ref={pickRef}
+              className="file-input"
+              type="file"
+              accept=".csv,text/csv"
+              onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                const count = importNormPrices(await file.text());
+                toast(`${text.toastPrices}: ${count}`);
+                onLoaded();
+              }}
+            />
+          </>
+        )}
       </div>
     </section>
   );
@@ -1605,12 +1965,34 @@ const DataNotice = ({ text, onLoaded }) => {
 const DatabasePage = ({ lang, onChange }) => {
   const text = copy[lang];
   const prefs = readPrefs();
-  const rows = listNorms().map((norm) => {
-    const parts = rateParts(norm.labor, norm.machinist, norm.machine, norm.material, prefs.workType, prefs.index);
+  const cloud = usingCloudStore();
+  const [query, setQuery] = useState("");
+  const [cloudData, setCloudData] = useState(null);
+  const [loading, setLoading] = useState(cloud);
+
+  useEffect(() => {
+    if (!cloud) return undefined;
+    let alive = true;
+    setLoading(true);
+    Promise.resolve(listReferencePrices())
+      .then((res) => { if (alive && res) setCloudData(res); })
+      .catch(() => {})
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [cloud]);
+
+  const baseNorms = cloudData?.prices?.length ? cloudData.prices : listNorms();
+  const factor = cloudData?.index_factor ? Number(cloudData.index_factor) : prefs.index;
+  const rows = baseNorms.map((norm) => {
+    const parts = rateParts(Number(norm.labor || 0), Number(norm.machinist || 0), Number(norm.machine || 0), Number(norm.material || 0), prefs.workType, factor);
     return { ...norm, parts, rate: parts.total };
   });
-  const sections = [...new Set(rows.map((row) => row.section_en))].map((section) => {
-    const items = rows.filter((row) => row.section_en === section);
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? rows.filter((row) => `${row.code} ${row.name_en || ""} ${row.name_az || ""} ${row.section_en || ""} ${row.section_az || ""}`.toLowerCase().includes(q))
+    : rows;
+  const sections = [...new Set(rows.map((row) => row.section_en || "Other"))].map((section) => {
+    const items = rows.filter((row) => (row.section_en || "Other") === section);
     const totals = items.reduce((sum, row) => ({
       wage: sum.wage + row.parts.wage,
       machine: sum.machine + row.parts.machine,
@@ -1619,11 +2001,12 @@ const DatabasePage = ({ lang, onChange }) => {
     }), { wage: 0, machine: 0, material: 0, total: 0 });
     return {
       key: section,
-      label: lang === "az" ? items[0].section_az : section,
+      label: (lang === "az" ? items[0]?.section_az : items[0]?.section_en) || section,
       count: items.length,
       totals,
     };
   });
+  const showNotice = !(cloudData?.prices?.length > 0 && cloudData.prices.every((p) => p.is_sample === false));
 
   return (
     <div className="page">
@@ -1633,7 +2016,7 @@ const DatabasePage = ({ lang, onChange }) => {
           <p>{text.sourcesLead}</p>
         </div>
       </header>
-      <DataNotice text={text} onLoaded={onChange} />
+      {showNotice ? <DataNotice text={text} cloud={cloud} onLoaded={onChange} /> : null}
       <div className="table-card">
         <div className="table-head">
           <h2>{text.sourcesTitle}</h2>
@@ -1709,7 +2092,7 @@ const DatabasePage = ({ lang, onChange }) => {
       <section className="card settings-card">
         <div className="table-head bare">
           <h2>{text.sampleBook}</h2>
-          <span className="meta">{rows.length} {text.lines}, {PRICE_BOOK}</span>
+          <span className="meta">{rows.length} {text.lines}, {cloudData?.price_book || PRICE_BOOK}{loading ? ` · ${text.loading}` : ""}</span>
         </div>
         <div className="mix-legend">
           <span><i style={{ background: "var(--over)" }} />{text.wage}</span>
@@ -1734,33 +2117,50 @@ const DatabasePage = ({ lang, onChange }) => {
         </div>
       </section>
       <div className="table-card">
-        <table>
-          <thead>
-            <tr>
-              <th>{text.work}</th>
-              <th>{text.unit}</th>
-              <th className="num">{text.wage}</th>
-              <th className="num">{text.machine}</th>
-              <th className="num">{text.material}</th>
-              <th className="num">{text.refRate}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.code}>
-                <td>
-                  <span className="code">{row.code}</span>
-                  <span className="work-name">{lang === "az" ? row.name_az : row.name_en}</span>
-                </td>
-                <td>{row.unit}</td>
-                <td className="num">{money(row.parts.wage)}</td>
-                <td className="num">{money(row.parts.machine)}</td>
-                <td className="num">{money(row.parts.material)}</td>
-                <td className="num">{money(row.rate)}</td>
+        <div className="table-head">
+          <h2>{text.sampleBook}</h2>
+          <div className="norm-filter">
+            <Search size={14} />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={text.filterNorms}
+              aria-label={text.filterNorms}
+            />
+          </div>
+          <span className="meta">{q ? `${filtered.length} / ${rows.length}` : rows.length}</span>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{text.work}</th>
+                <th>{text.unit}</th>
+                <th className="num">{text.wage}</th>
+                <th className="num">{text.machine}</th>
+                <th className="num">{text.material}</th>
+                <th className="num">{text.refRate}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {filtered.map((row) => (
+                <tr key={row.code}>
+                  <td>
+                    <span className="code">{row.code}</span>
+                    <span className="work-name">{lang === "az" ? row.name_az : row.name_en}</span>
+                  </td>
+                  <td>{row.unit}</td>
+                  <td className="num">{money(row.parts.wage)}</td>
+                  <td className="num">{money(row.parts.machine)}</td>
+                  <td className="num">{money(row.parts.material)}</td>
+                  <td className="num">{money(row.rate)}</td>
+                </tr>
+              ))}
+              {filtered.length === 0 ? <tr><td colSpan={6} className="empty-row">{text.noNorm}</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
@@ -1769,8 +2169,19 @@ const DatabasePage = ({ lang, onChange }) => {
 const ComparePage = ({ lang, review }) => {
   const text = copy[lang];
   const title = lang === "az" ? review.title_az : review.title_en;
-  const loadedBoard = compareBoard();
-  const board = loadedBoard && Array.isArray(loadedBoard.rows) ? loadedBoard : { files: [], rows: [] };
+  const [board, setBoard] = useState(() => {
+    const syncBoard = !usingCloudStore() ? compareBoard() : null;
+    return syncBoard && Array.isArray(syncBoard.rows) ? syncBoard : { files: [], rows: [] };
+  });
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve(compareBoard())
+      .then((loaded) => {
+        if (alive && loaded && Array.isArray(loaded.rows)) setBoard(loaded);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [review.id]);
   const lines = review.lines.map((line) => {
     const shared = board.rows.find((row) => row.code === line.code);
     const others = Object.entries(shared?.offers || {})
@@ -1863,6 +2274,9 @@ const ComparePage = ({ lang, review }) => {
                 ))}
               </>
             ) : null}
+            {lines.length === 0 && scope.length === 0 ? (
+              <tr><td colSpan={6} className="empty-row">{text.noLines}</td></tr>
+            ) : null}
           </tbody>
         </table>
       </div>
@@ -1903,15 +2317,44 @@ const Donut = ({ parts, center }) => {
 
 const Desk = ({ lang, review, onOpen, onGo }) => {
   const text = copy[lang];
-  const loadedRows = review._rows || extractedRows();
-  const rows = Array.isArray(loadedRows) ? loadedRows : [];
   const projects = review.projects || [];
+  const projectSig = projects.map((item) => `${item.id}:${item.waiting}:${item.decision}:${item.deviation_pct}`).join("|");
+  const [cloudRows, setCloudRows] = useState(() => (Array.isArray(review._rows) ? review._rows : []));
+  const [rowsState, setRowsState] = useState(() => (
+    !usingCloudStore() || Array.isArray(review._rows) ? "ready" : "loading"
+  ));
+  useEffect(() => {
+    if (!usingCloudStore()) {
+      setRowsState("ready");
+      return undefined;
+    }
+    if (Array.isArray(review._rows)) {
+      setCloudRows(review._rows);
+      setRowsState("ready");
+      return undefined;
+    }
+    let alive = true;
+    setRowsState("loading");
+    Promise.resolve(extractedRows())
+      .then((list) => {
+        if (!alive || !Array.isArray(list)) return;
+        setCloudRows(list);
+        setRowsState("ready");
+      })
+      .catch(() => { if (alive) setRowsState("error"); });
+    return () => { alive = false; };
+  }, [review._rows, projectSig]);
+  const loadedRows = usingCloudStore() ? cloudRows : extractedRows();
+  const rows = Array.isArray(loadedRows) ? loadedRows : [];
+  const rowsLoading = rowsState === "loading" && projects.length > 0;
   const included = rows.filter((line) => line.included);
   const sum = (list, pick) => list.reduce((total, line) => total + Number(pick(line) || 0), 0);
   const contractor = sum(included, (line) => line.contractor_amount);
   const reference = sum(included, (line) => line.reference_amount);
   const moneyGap = contractor - reference;
-  const waiting = rows.filter((line) => line.match === "needs_review" || line.flag === "unit").length;
+  const waiting = rows.length
+    ? rows.filter((line) => line.match === "needs_review" || line.flag === "unit").length
+    : projects.reduce((total, item) => total + (item.waiting || 0), 0);
   const lights = { red: 0, amber: 0, green: 0 };
   projects.forEach((item) => { lights[item.light] += 1; });
   const scope = readPrefs().scopeOn === false ? 0 : projects.reduce((total, item) => {
@@ -1975,19 +2418,19 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
           <p>{text.deskLead(projects.length, waiting)}</p>
           <button type="button" className="btn btn-primary btn-hero" onClick={() => onGo("projects")}><Upload size={17} /> {text.upload}</button>
         </div>
-        <dl className="desk-hero-money">
+        <dl className={`desk-hero-money${rowsLoading ? " is-loading" : ""}`}>
           <div>
             <dt>{text.contractor}</dt>
-            <dd>{money(contractor)}<small>AZN</small></dd>
+            <dd className={rowsLoading ? "is-wait" : ""}>{rowsLoading ? "…" : <>{money(contractor)}<small>AZN</small></>}</dd>
           </div>
           <div>
             <dt>{text.reference}</dt>
-            <dd>{money(reference)}<small>AZN</small></dd>
+            <dd className={rowsLoading ? "is-wait" : ""}>{rowsLoading ? "…" : <>{money(reference)}<small>AZN</small></>}</dd>
           </div>
           <div className="gap">
             <dt>{text.difference}</dt>
-            <dd className={moneyGap < 0 ? "risk-red" : moneyGap > 0 ? "risk-amber" : ""}>{gapText}<small>AZN</small></dd>
-            {reference ? <span className="money-note">{signed(((contractor - reference) / reference) * 100)} {text.vsReference}</span> : null}
+            <dd className={rowsLoading ? "is-wait" : moneyGap < 0 ? "risk-red" : moneyGap > 0 ? "risk-amber" : ""}>{rowsLoading ? "…" : <>{gapText}<small>AZN</small></>}</dd>
+            {rowsLoading ? <span className="money-note">{text.totalsLoading}</span> : reference ? <span className="money-note">{signed(((contractor - reference) / reference) * 100)} {text.vsReference}</span> : null}
           </div>
         </dl>
       </section>
@@ -2005,7 +2448,7 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
           <span className="kpi-note">{text.kpiWaitNote}</span>
         </div>
       </section>
-      <Journey text={text} projects={projects} rows={rows} onGo={onGo} />
+      <Journey text={text} projects={projects} rows={rows} onGo={onGo} onOpen={onOpen} />
       <NextUp text={text} lang={lang} projects={projects} onOpen={onOpen} onGo={onGo} />
       <div className="chart-row">
         <section className="chart-card">
@@ -2049,47 +2492,51 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
             <h2>{text.gapChart}</h2>
             <span>{files.length}</span>
           </div>
-          <div className="bar-list">
-            {files.map((item) => {
-              const value = Number(item.deviation_pct) || 0;
-              const tone = codeClass(item.light);
-              return (
-                <button type="button" className="bar-row" key={item.id} onClick={() => onOpen(item.id)}>
-                  <strong>{title(item)}</strong>
-                  <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(value) / maxGap) * 100}%` }} /></span>
-                  <span className="bar-end">
-                    <CodeMark light={item.light} text={text} />
-                    <span className={`risk-${item.light}`}>{signed(item.deviation_pct)}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {files.length ? (
+            <div className="bar-list">
+              {files.map((item) => {
+                const value = Number(item.deviation_pct) || 0;
+                const tone = codeClass(item.light);
+                return (
+                  <button type="button" className="bar-row" key={item.id} onClick={() => onOpen(item.id)}>
+                    <strong>{title(item)}</strong>
+                    <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(value) / maxGap) * 100}%` }} /></span>
+                    <span className="bar-end">
+                      <CodeMark light={item.light} text={text} />
+                      <span className={`risk-${item.light}`}>{signed(item.deviation_pct)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : <p className="empty inline-empty">{text.noFiles}</p>}
         </section>
         <section className="chart-card">
           <div className="chart-head">
             <h2>{text.deskMoney}</h2>
-            <span>{gapText}</span>
+            <span>{rowsLoading ? "…" : gapText}</span>
           </div>
           <div className="legend">
             <span><i style={{ background: "var(--bid-fill)" }} />{text.contractor}</span>
             <span><i style={{ background: "var(--ref-fill)" }} />{text.reference}</span>
           </div>
-          <div className="bar-list">
-            {fileMoney.map((file) => (
-              <button type="button" className="bar-row" key={file.id} onClick={() => onOpen(file.id)}>
-                <strong>{title(file)}</strong>
-                <span className="bar-stack">
-                  <span className="bar-track"><i className="contractor" style={{ width: `${(file.contractor / maxMoney) * 100}%` }} /></span>
-                  <span className="bar-track"><i className="reference" style={{ width: `${(file.reference / maxMoney) * 100}%` }} /></span>
-                </span>
-                <span className="bar-end">
-                  <CodeMark light={file.light} text={text} />
-                  <span className={`risk-${file.light}`}>{signed(file.deviation_pct)}</span>
-                </span>
-              </button>
-            ))}
-          </div>
+          {rowsLoading ? <p className="empty inline-empty">{text.totalsLoading}</p> : fileMoney.length ? (
+            <div className="bar-list">
+              {fileMoney.map((file) => (
+                <button type="button" className="bar-row" key={file.id} onClick={() => onOpen(file.id)}>
+                  <strong>{title(file)}</strong>
+                  <span className="bar-stack">
+                    <span className="bar-track"><i className="contractor" style={{ width: `${(file.contractor / maxMoney) * 100}%` }} /></span>
+                    <span className="bar-track"><i className="reference" style={{ width: `${(file.reference / maxMoney) * 100}%` }} /></span>
+                  </span>
+                  <span className="bar-end">
+                    <CodeMark light={file.light} text={text} />
+                    <span className={`risk-${file.light}`}>{signed(file.deviation_pct)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="empty inline-empty">{text.noFiles}</p>}
         </section>
       </div>
       <section className="chart-card">
@@ -2097,18 +2544,20 @@ const Desk = ({ lang, review, onOpen, onGo }) => {
           <h2>{text.deskSections}</h2>
           <span>{sections.length}</span>
         </div>
-        <div className={`bar-list${sections.length > 3 ? " split" : ""}`}>
-          {sections.map((section) => {
-            const tone = section.deviation < -5 ? "neg" : section.deviation > 5 ? "pos" : "ok";
-            return (
-              <div className="bar-row" key={section.key}>
-                <strong>{lang === "az" ? section.name_az : section.name_en}</strong>
-                <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(section.deviation) / maxSection) * 100}%` }} /></span>
-                <span className={tone === "neg" ? "risk-red" : tone === "pos" ? "risk-amber" : "risk-green"}>{signed(section.deviation)}</span>
-              </div>
-            );
-          })}
-        </div>
+        {sections.length ? (
+          <div className={`bar-list${sections.length > 3 ? " split" : ""}`}>
+            {sections.map((section) => {
+              const tone = section.deviation < -5 ? "neg" : section.deviation > 5 ? "pos" : "ok";
+              return (
+                <div className="bar-row" key={section.key}>
+                  <strong>{lang === "az" ? section.name_az : section.name_en}</strong>
+                  <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(section.deviation) / maxSection) * 100}%` }} /></span>
+                  <span className={tone === "neg" ? "risk-red" : tone === "pos" ? "risk-amber" : "risk-green"}>{signed(section.deviation)}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : <p className="empty inline-empty">{rowsLoading ? text.totalsLoading : text.noSections}</p>}
       </section>
     </div>
   );
@@ -2118,10 +2567,10 @@ const ROLE_ICON = { code: Cpu, ai: ScanText, person: UserCheck };
 
 const WALK_KEY = "smeta.walk.v1";
 
-const nextCoach = (review, text) => {
+const nextCoach = (review, text, lang = "en") => {
   const projects = review?.projects || [];
   const rank = { red: 0, amber: 1, green: 2 };
-  const name = (item) => item?.title_en || "";
+  const name = (item) => (lang === "az" ? (item?.title_az || item?.title_en || "") : (item?.title_en || ""));
   const code = (item) => text.light[item?.light] || "";
   if (!projects.length) {
     return { key: "upload", view: "projects", file: null, title: text.coach.upload.title, body: text.coach.upload.body };
@@ -2139,6 +2588,15 @@ const nextCoach = (review, text) => {
   const open = projects.filter((item) => !item.decision);
   if (open.length) {
     const file = [...open].sort((a, b) => (rank[a.light] ?? 9) - (rank[b.light] ?? 9) || (Number(a.deviation_pct) || 0) - (Number(b.deviation_pct) || 0))[0];
+    if (file.light === "red" || file.light === "amber") {
+      return {
+        key: "check",
+        view: "review",
+        file,
+        title: text.coach.check.title,
+        body: text.coach.check.body(name(file), code(file)),
+      };
+    }
     return {
       key: "decide",
       view: "review",
@@ -2157,20 +2615,27 @@ const nextCoach = (review, text) => {
   };
 };
 
-const Coach = ({ lang, review, view, opened, onGo, onOpen }) => {
+const Coach = ({ lang, review, view, opened, onGo, onOpen, onDismiss }) => {
   const text = copy[lang];
-  const step = nextCoach(review, text);
+  const step = nextCoach(review, text, lang);
   const here = step.file
     ? opened === step.file.id && view === "review"
-    : view === "projects" || view === "newEstimate";
+    : view === "projects";
   const go = () => {
     if (step.file) onOpen(step.file.id);
     else onGo(step.view);
   };
-  const index = { upload: 1, match: 2, decide: 4, report: 5 }[step.key] || 1;
+  const index = { upload: 1, match: 2, check: 3, decide: 4, report: 5 }[step.key] || 1;
   return (
     <aside className="coach" aria-live="polite">
-      <span className="coach-step">{index} / 5</span>
+      <div className="coach-left">
+        <span className="coach-step">{index} / 5</span>
+        <div className="coach-progress" aria-hidden="true">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <span key={n} className={n < index ? "done" : n === index ? "now" : ""} />
+          ))}
+        </div>
+      </div>
       <div className="coach-copy">
         <b>{step.title}</b>
         <p>{step.body}</p>
@@ -2178,15 +2643,23 @@ const Coach = ({ lang, review, view, opened, onGo, onOpen }) => {
       <button type="button" className="btn btn-primary" onClick={go} disabled={here}>
         {here ? text.coachHere : text.coachGo} {here ? null : <ArrowRight size={15} />}
       </button>
+      {onDismiss ? (
+        <button type="button" className="coach-close" aria-label={text.dismiss} onClick={onDismiss}>
+          <X size={15} />
+        </button>
+      ) : null}
     </aside>
   );
 };
 
-const Tour = ({ lang, onClose }) => {
+const TOUR_ICONS = [Upload, Sparkles, ShieldCheck, UserCheck, Download];
+
+const Tour = ({ lang, onClose, onGuide }) => {
   const text = copy[lang];
   const [index, setIndex] = useState(0);
   const step = text.tour[index];
   const last = index === text.tour.length - 1;
+  const Icon = TOUR_ICONS[index] || BookOpen;
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === "Escape") onClose();
@@ -2196,40 +2669,75 @@ const Tour = ({ lang, onClose }) => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [index, last, onClose]);
-  return (
-    <div className="tour-back" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+  return createPortal(
+    <div
+      className="tour-back"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="tour-title"
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
       <div className="tour-card">
         <div className="tour-top">
           <span className="coach-step">{index + 1} / {text.tour.length}</span>
-          <button type="button" className="link-btn" onClick={onClose}>{text.tourSkip}</button>
+          <button type="button" className="tour-close" aria-label={text.dismiss} onClick={onClose}><X size={16} /></button>
         </div>
+        <span className="tour-icon" aria-hidden="true"><Icon size={20} /></span>
         <h2 id="tour-title">{step.title}</h2>
         <p>{step.body}</p>
-        <ol className="tour-dots" aria-hidden="true">
-          {text.tour.map((item, dot) => <li key={item.title} className={dot === index ? "on" : dot < index ? "done" : ""} />)}
+        <ol className="tour-dots">
+          {text.tour.map((item, dot) => (
+            <li key={item.title}>
+              <button
+                type="button"
+                className={dot === index ? "on" : dot < index ? "done" : ""}
+                aria-label={`${dot + 1}. ${item.title}`}
+                aria-current={dot === index ? "step" : undefined}
+                onClick={() => setIndex(dot)}
+              />
+            </li>
+          ))}
         </ol>
         <div className="tour-actions">
-          {index > 0 ? <button type="button" className="btn btn-ghost" onClick={() => setIndex((value) => value - 1)}>{text.tourBack}</button> : <span />}
+          {index > 0
+            ? <button type="button" className="btn btn-ghost" onClick={() => setIndex((value) => value - 1)}>{text.tourBack}</button>
+            : <button type="button" className="btn btn-ghost" onClick={onClose}>{text.tourSkip}</button>}
           <button type="button" className="btn btn-primary" onClick={() => (last ? onClose() : setIndex((value) => value + 1))}>
             {last ? text.tourStart : text.tourNext} <ArrowRight size={15} />
           </button>
         </div>
+        <div className="tour-foot-meta">
+          <small>{text.tourKeyboard}</small>
+          {onGuide ? (
+            <button type="button" className="link-btn small" onClick={() => { onClose(); onGuide(); }}>{text.openFullGuide}</button>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };
 
-const Journey = ({ text, projects, rows, onGo }) => {
-  const waiting = rows.filter((line) => line.match === "needs_review").length;
-  const flagged = rows.filter((line) => line.flag && line.flag !== "close").length;
+const Journey = ({ text, projects, rows, onGo, onOpen }) => {
+  const waiting = rows.length
+    ? rows.filter((line) => line.match === "needs_review").length
+    : projects.reduce((sum, item) => sum + (item.waiting || 0), 0);
+  const flagged = rows.length
+    ? rows.filter((line) => line.flag && line.flag !== "close").length
+    : projects.filter((item) => item.light === "red" || item.light === "amber").length;
   const decided = projects.filter((item) => item.decision).length;
   const total = projects.length;
+  const waitingFile = [...projects].sort((a, b) => (b.waiting || 0) - (a.waiting || 0)).find((p) => (p.waiting || 0) > 0);
+  const riskyFile = projects.find((p) => !p.decision && (p.light === "red" || p.light === "amber")) || projects.find((p) => !p.decision);
+  const hasRiskyOpen = projects.some((p) => !p.decision && (p.light === "red" || p.light === "amber"));
+  const openTarget = projects.find((p) => !p.decision);
+  const decidedFile = projects.find((p) => p.decision);
   const state = {
-    upload: { value: `${total} ${text.journeyFiles}`, done: total > 0, view: "projects" },
-    match: { value: `${waiting} ${text.journeyWaiting}`, done: waiting === 0, view: "projects" },
-    check: { value: `${flagged} ${text.journeyFlags}`, done: total > 0, view: "projects" },
-    decide: { value: `${decided} / ${total} ${text.journeyDecided}`, done: total > 0 && decided === total, view: "projects" },
-    report: { value: `${decided} ${text.journeyReady}`, done: total > 0 && decided === total, view: "projects" },
+    upload: { value: `${total} ${text.journeyFiles}`, done: total > 0, act: () => onGo("projects") },
+    match: { value: `${waiting} ${text.journeyWaiting}`, done: total > 0 && waiting === 0, act: () => (waitingFile && onOpen ? onOpen(waitingFile.id) : onGo("projects")) },
+    check: { value: `${flagged} ${text.journeyFlags}`, done: total > 0 && waiting === 0 && !hasRiskyOpen, act: () => (riskyFile && onOpen ? onOpen(riskyFile.id) : onGo("projects")) },
+    decide: { value: `${decided} / ${total} ${text.journeyDecided}`, done: total > 0 && decided === total, act: () => (openTarget && onOpen ? onOpen(openTarget.id) : onGo("projects")) },
+    report: { value: `${decided} ${text.journeyReady}`, done: total > 0 && decided === total, act: () => (decidedFile && onOpen ? onOpen(decidedFile.id) : onGo("projects")) },
   };
   const current = text.journey.findIndex((step) => !state[step.key].done);
   return (
@@ -2244,7 +2752,7 @@ const Journey = ({ text, projects, rows, onGo }) => {
           const tone = info.done ? "done" : index === current ? "now" : "";
           return (
             <li key={step.key} className={tone}>
-              <button type="button" onClick={() => onGo(info.view)}>
+              <button type="button" onClick={info.act}>
                 <span className="dot">{info.done ? <Check size={12} strokeWidth={3} /> : index + 1}</span>
                 <b>{step.title}</b>
                 <em>{info.value}</em>
@@ -2291,7 +2799,7 @@ const NextUp = ({ text, lang, projects, onOpen, onGo }) => {
   );
 };
 
-const GuidePage = ({ lang, onGo }) => {
+const GuidePage = ({ lang, onGo, onTour }) => {
   const text = copy[lang];
   const prefs = readPrefs();
   return (
@@ -2301,6 +2809,11 @@ const GuidePage = ({ lang, onGo }) => {
           <h1>{text.guideTitle}</h1>
           <p>{text.guideLead}</p>
         </div>
+        {onTour ? (
+          <div className="head-actions">
+            <button type="button" className="btn btn-ghost" onClick={onTour}><CircleHelp size={15} /> {text.replayTour}</button>
+          </div>
+        ) : null}
       </header>
 
       <section className="card guide-block">
@@ -2361,16 +2874,17 @@ const GuidePage = ({ lang, onGo }) => {
 
 const AdminOnly = ({ lang }) => (
   <div className="page"><header className="page-head"><div><h1>{copy[lang].nav.users}</h1></div></header>
-    <section className="card"><p className="empty">{copy[lang].adminOnly}</p></section></div>
+    <section className="card panel-card"><p className="empty">{copy[lang].adminOnly}</p></section></div>
 );
 
 const ApiHint = ({ lang, error }) => (
-  <section className="card"><p className="empty">{error || copy[lang].apiDown}</p></section>
+  <section className="card panel-card"><p className="empty">{error || copy[lang].apiDown}</p></section>
 );
 
 const UsersPage = ({ lang, user }) => {
   const text = copy[lang];
   const [users, setUsers] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -2381,6 +2895,7 @@ const UsersPage = ({ lang, user }) => {
   const load = async () => {
     try { setUsers((await api.get("/api/users")).users); setError(""); }
     catch (err) { setError(err instanceof ApiError ? err.message : text.apiDown); }
+    finally { setLoading(false); }
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
 
@@ -2402,18 +2917,21 @@ const UsersPage = ({ lang, user }) => {
   return (
     <div className="page">
       <header className="page-head"><div><h1>{text.nav.users}</h1><p>{text.usersLead}</p></div></header>
-      <section className="card">
-        <h2>{text.addUser}</h2>
-        <form className="add-grid" onSubmit={addUser}>
-          <label className="wide"><span>{text.auth.email}</span><input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" /></label>
-          <label className="wide"><span>{text.auth.name}</span><input className="input" required value={name} onChange={(e) => setName(e.target.value)} /></label>
+      <section className="card panel-card">
+        <div className="panel-head">
+          <h2>{text.addUser}</h2>
+          <p>{text.addUserLead}</p>
+        </div>
+        <form className="user-form" onSubmit={addUser}>
+          <label><span>{text.auth.email}</span><input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" /></label>
+          <label><span>{text.auth.name}</span><input className="input" required value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label><span>{text.role}</span>
             <select className="input" value={role} onChange={(e) => setRole(e.target.value)}>
               <option value="analyst">{text.roleAnalyst}</option>
               <option value="viewer">{text.roleViewer}</option>
               <option value="admin">{text.roleAdmin}</option>
             </select></label>
-          <div className="add-actions"><button className="btn btn-primary" disabled={busy}><Plus size={15} /> {text.addUser}</button></div>
+          <button className="btn btn-primary" disabled={busy}><Plus size={15} /> {text.addUser}</button>
         </form>
         {created ? (
           <div className="banner ok-banner" role="status">
@@ -2423,34 +2941,48 @@ const UsersPage = ({ lang, user }) => {
         {error ? <div className="banner" role="alert">{error}</div> : null}
       </section>
       <section className="card table-card">
-        <div className="table-head"><h2>{text.allUsers}</h2></div>
-        {users === null ? <ApiHint lang={lang} error={error} /> : (
-          <table className="data"><thead><tr><th>{text.auth.name}</th><th>{text.auth.email}</th><th>{text.role}</th><th>{text.status}</th><th /></tr></thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.id}>
-                  <td>{u.name}</td>
-                  <td>{u.email}</td>
-                  <td>
-                    <select className="mini-select" value={u.role} disabled={u.id === user.id} onChange={(e) => patch(u.id, { role: e.target.value })}>
-                      <option value="analyst">{text.roleAnalyst}</option>
-                      <option value="viewer">{text.roleViewer}</option>
-                      <option value="admin">{text.roleAdmin}</option>
-                    </select>
-                  </td>
-                  <td><span className={`tag ${u.status === "active" ? "tag-close" : "tag-under"}`}>{u.status === "active" ? text.statusActive : text.statusDisabled}</span></td>
-                  <td className="row-actions">
-                    <button type="button" className="link-btn small" onClick={() => reset(u.id)}>{text.resetPw}</button>
-                    {u.id !== user.id ? (
-                      <button type="button" className="link-btn small" onClick={() => patch(u.id, { status: u.status === "active" ? "disabled" : "active" })}>
-                        {u.status === "active" ? text.disable : text.enable}
-                      </button>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="table-head">
+          <h2>{text.allUsers}</h2>
+          <span className="meta">{users ? users.length : 0}</span>
+        </div>
+        {loading && users === null ? (
+          <p className="empty">{text.loading}</p>
+        ) : users === null ? (
+          <ApiHint lang={lang} error={error} />
+        ) : (
+          <div className="table-wrap">
+            <table className="data"><thead><tr><th>{text.auth.name}</th><th>{text.auth.email}</th><th>{text.role}</th><th>{text.status}</th><th /></tr></thead>
+              <tbody>
+                {users.map((u) => {
+                  const initials = String(u.name || u.email || "SY").split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "SY";
+                  return (
+                    <tr key={u.id}>
+                      <td><div className="user-cell"><span className="avatar person sm">{initials}</span><span>{u.name}</span></div></td>
+                      <td>{u.email}</td>
+                      <td>
+                        <select className="mini-select" value={u.role} disabled={u.id === user.id} onChange={(e) => patch(u.id, { role: e.target.value })}>
+                          <option value="analyst">{text.roleAnalyst}</option>
+                          <option value="viewer">{text.roleViewer}</option>
+                          <option value="admin">{text.roleAdmin}</option>
+                        </select>
+                      </td>
+                      <td><span className={`tag ${u.status === "active" ? "tag-close" : "tag-under"}`}>{u.status === "active" ? text.statusActive : text.statusDisabled}</span></td>
+                      <td className="row-actions">
+                        <div className="row-actions-inner">
+                          <button type="button" className="link-btn small" onClick={() => reset(u.id)}>{text.resetPw}</button>
+                          {u.id !== user.id ? (
+                            <button type="button" className="link-btn small" onClick={() => patch(u.id, { status: u.status === "active" ? "disabled" : "active" })}>
+                              {u.status === "active" ? text.disable : text.enable}
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>
@@ -2460,69 +2992,222 @@ const UsersPage = ({ lang, user }) => {
 const AuditPage = ({ lang, user }) => {
   const text = copy[lang];
   const [logs, setLogs] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   useEffect(() => {
-    api.get("/api/audit-logs").then((r) => setLogs(r.logs)).catch((err) => setError(err instanceof ApiError ? err.message : text.apiDown));
+    api.get("/api/audit-logs")
+      .then((r) => setLogs(r.logs))
+      .catch((err) => setError(err instanceof ApiError ? err.message : text.apiDown))
+      .finally(() => setLoading(false));
   }, [text.apiDown]);
   if (user.role !== "admin") return <AdminOnly lang={lang} />;
   return (
     <div className="page">
       <header className="page-head"><div><h1>{text.nav.audit}</h1><p>{text.auditLead}</p></div></header>
       <section className="card table-card">
-        {logs === null ? <ApiHint lang={lang} error={error} /> : (
-          <table className="data"><thead><tr><th>{text.auditWhen}</th><th>{text.auditWho}</th><th>{text.auditAction}</th><th>{text.auditEntity}</th></tr></thead>
-            <tbody>
-              {logs.map((log) => (
-                <tr key={log.id}>
-                  <td>{formatDate(new Date(log.at), lang, { time: true })}</td>
-                  <td>{log.actor_email || "—"}</td>
-                  <td><span className="tag tag-close">{log.action}</span></td>
-                  <td>{log.entity}{log.entity_id ? ` · ${String(log.entity_id).slice(0, 8)}` : ""}</td>
-                </tr>
-              ))}
-              {logs.length === 0 ? <tr><td colSpan={4} className="empty-row">{text.auditEmpty}</td></tr> : null}
-            </tbody>
-          </table>
+        <div className="table-head">
+          <h2>{text.nav.audit}</h2>
+          <span className="meta">{logs ? logs.length : 0}</span>
+        </div>
+        {loading && logs === null ? (
+          <p className="empty">{text.loading}</p>
+        ) : logs === null ? (
+          <ApiHint lang={lang} error={error} />
+        ) : (
+          <div className="table-wrap">
+            <table className="data"><thead><tr><th>{text.auditWhen}</th><th>{text.auditWho}</th><th>{text.auditAction}</th><th>{text.auditEntity}</th></tr></thead>
+              <tbody>
+                {logs.map((log) => (
+                  <tr key={log.id}>
+                    <td>{formatDate(new Date(log.at), lang, { time: true })}</td>
+                    <td>{log.actor_email || "—"}</td>
+                    <td><span className="tag tag-close">{log.action}</span></td>
+                    <td>{log.entity}{log.entity_id ? ` · ${String(log.entity_id).slice(0, 8)}` : ""}</td>
+                  </tr>
+                ))}
+                {logs.length === 0 ? <tr><td colSpan={4} className="empty-row">{text.auditEmpty}</td></tr> : null}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>
   );
 };
 
-const AnalyticsPage = ({ lang }) => {
+const AnalyticsPage = ({ lang, review, onOpen }) => {
   const text = copy[lang];
+  const cloud = usingCloudStore();
   const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   useEffect(() => {
-    api.get("/api/analytics/overview").then(setData).catch((err) => setError(err instanceof ApiError ? err.message : text.apiDown));
-  }, [text.apiDown]);
+    let alive = true;
+    setLoading(true);
+    if (!cloud) {
+      Promise.resolve(extractedRows())
+        .then((loadedRows) => {
+          if (!alive) return;
+          const projectList = review?.projects || [];
+          const rows = Array.isArray(loadedRows) ? loadedRows : [];
+          const risk = { red: 0, amber: 0, green: 0 };
+          let decided = 0;
+          projectList.forEach((p) => {
+            if (p.light && risk[p.light] !== undefined) risk[p.light] += 1;
+            if (p.decision) decided += 1;
+          });
+          const status_mix = {};
+          const sectionsMap = new Map();
+          let waiting = 0;
+          rows.forEach((line) => {
+            if (line.match === "needs_review") waiting += 1;
+            if (line.included && ["under", "over", "gap", "arithmetic"].includes(line.flag)) {
+              status_mix[line.flag] = (status_mix[line.flag] || 0) + 1;
+            }
+            if (line.included) {
+              const key = line.section_en || "Other";
+              const bucket = sectionsMap.get(key) || { name_en: key, name_az: line.section_az || key, contractor: 0, reference: 0 };
+              bucket.contractor += Number(line.contractor_amount || 0);
+              bucket.reference += Number(line.reference_amount || 0);
+              sectionsMap.set(key, bucket);
+            }
+          });
+          if (!rows.length) {
+            waiting = projectList.reduce((sum, item) => sum + (item.waiting || 0), 0);
+          }
+          const sections = [...sectionsMap.values()].map((b) => ({
+            name_en: b.name_en,
+            name_az: b.name_az,
+            deviation: b.reference ? Math.round(((b.contractor - b.reference) / b.reference) * 1000) / 10 : 0,
+          })).sort((a, b) => a.deviation - b.deviation);
+          const files = projectList.map((p) => ({
+            id: p.id,
+            title_en: p.title_en,
+            title_az: p.title_az,
+            light: p.light,
+            deviation_pct: p.deviation_pct,
+          }));
+          setData({ total: projectList.length, risk, status_mix, files, sections, waiting, decided });
+          setError("");
+        })
+        .catch(() => { if (alive) setError(text.apiDown); })
+        .finally(() => { if (alive) setLoading(false); });
+      return () => { alive = false; };
+    }
+    api.get("/api/analytics/overview")
+      .then((res) => { if (alive) { setData(res); setError(""); } })
+      .catch((err) => { if (alive) setError(err instanceof ApiError ? err.message : text.apiDown); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [cloud, review?.projects, text.apiDown]);
+  if (loading && !data) {
+    return (
+      <div className="page">
+        <header className="page-head"><div><h1>{text.nav.analytics}</h1></div></header>
+        <section className="card panel-card"><p className="empty">{text.loading}</p></section>
+      </div>
+    );
+  }
   if (!data) return <div className="page"><header className="page-head"><div><h1>{text.nav.analytics}</h1></div></header><ApiHint lang={lang} error={error} /></div>;
   const risk = data.risk || { red: 0, amber: 0, green: 0 };
-  const maxSection = Math.max(1, ...data.sections.map((s) => Math.abs(s.deviation)));
+  const undecided = Math.max(0, (data.total || 0) - (data.decided || 0));
+  const mix = data.status_mix || {};
+  const mixRows = [
+    { key: "under", label: text.issues.under, value: Number(mix.under || 0), color: "var(--bad)" },
+    { key: "over", label: text.issues.over, value: Number(mix.over || 0), color: "var(--over)" },
+    { key: "gap", label: text.issues.gap, value: Number(mix.gap || 0), color: "var(--neutral-fill)" },
+    { key: "arithmetic", label: text.issues.arithmetic, value: Number(mix.arithmetic || 0), color: "var(--violet)" },
+  ];
+  const mixTotal = mixRows.reduce((sum, item) => sum + item.value, 0);
+  const maxMix = Math.max(1, ...mixRows.map((item) => item.value));
+  const rank = { red: 0, amber: 1, green: 2 };
+  const fileList = [...(data.files || [])].sort((a, b) => (rank[a.light] ?? 9) - (rank[b.light] ?? 9) || (Number(a.deviation_pct) || 0) - (Number(b.deviation_pct) || 0));
+  const maxFileGap = Math.max(1, ...fileList.map((f) => Math.abs(Number(f.deviation_pct) || 0)));
+  const maxSection = Math.max(1, ...(data.sections || []).map((s) => Math.abs(s.deviation)));
   return (
     <div className="page">
-      <header className="page-head"><div><h1>{text.nav.analytics}</h1><p>{data.total} {text.journeyFiles}, {data.waiting} {text.filterOpen.toLowerCase()}</p></div></header>
-      <div className="kpi-tiles">
-        <div className="kpi"><span>{text.light.red}</span><strong className="risk-red">{risk.red}</strong></div>
-        <div className="kpi"><span>{text.light.amber}</span><strong className="risk-amber">{risk.amber}</strong></div>
-        <div className="kpi"><span>{text.light.green}</span><strong className="risk-green">{risk.green}</strong></div>
-        <div className="kpi"><span>{text.filterDone}</span><strong>{data.decided}/{data.total}</strong></div>
-      </div>
-      <section className="chart-card">
-        <div className="chart-head"><h2>{text.deskSections}</h2><span>{data.sections.length}</span></div>
-        <div className="bar-list">
-          {data.sections.map((s) => {
-            const tone = s.deviation < -5 ? "neg" : s.deviation > 5 ? "pos" : "ok";
-            return (
-              <div className="bar-row" key={s.name_en}>
-                <strong>{lang === "az" ? s.name_az : s.name_en}</strong>
-                <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(s.deviation) / maxSection) * 100}%` }} /></span>
-                <span className={tone === "neg" ? "risk-red" : tone === "pos" ? "risk-amber" : "risk-green"}>{signed(s.deviation)}</span>
-              </div>
-            );
-          })}
-          {data.sections.length === 0 ? <p className="empty">{text.allDecided}</p> : null}
+      <header className="page-head">
+        <div>
+          <h1>{text.nav.analytics}</h1>
+          <p>{data.total} {text.journeyFiles}, {undecided} {text.filterOpen.toLowerCase()}{data.waiting ? `, ${data.waiting} ${text.journeyWaiting}` : ""}</p>
         </div>
+      </header>
+      <section className="kpis kpi-tiles">
+        <div className="kpi">
+          <div className="kpi-label"><CodeMark light="red" text={text} /> {text.lightNote.red}</div>
+          <strong className="kpi-value risk-red">{risk.red}</strong>
+          <span className="kpi-note">{text.ofFiles(risk.red, data.total)}</span>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label"><CodeMark light="amber" text={text} /> {text.lightNote.amber}</div>
+          <strong className="kpi-value risk-amber">{risk.amber}</strong>
+          <span className="kpi-note">{text.ofFiles(risk.amber, data.total)}</span>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label"><CodeMark light="green" text={text} /> {text.lightNote.green}</div>
+          <strong className="kpi-value risk-green">{risk.green}</strong>
+          <span className="kpi-note">{text.ofFiles(risk.green, data.total)}</span>
+        </div>
+        <div className="kpi">
+          <div className="kpi-label"><Check size={14} /> {text.filterDone}</div>
+          <strong className="kpi-value">{data.decided}<small>/ {data.total}</small></strong>
+          <span className="kpi-note">{undecided} {text.filterOpen.toLowerCase()}</span>
+        </div>
+      </section>
+      <div className="chart-row">
+        <section className="chart-card">
+          <div className="chart-head"><h2>{text.issueBreakdown}</h2><span>{mixTotal}</span></div>
+          {mixTotal ? (
+            <div className="bar-list">
+              {mixRows.map((item) => (
+                <div className="bar-row" key={item.key}>
+                  <strong>{item.label}</strong>
+                  <span className="bar-track"><i style={{ width: `${(item.value / maxMix) * 100}%`, background: item.color }} /></span>
+                  <span className="bar-val">{item.value}</span>
+                </div>
+              ))}
+            </div>
+          ) : <p className="empty inline-empty">{text.noData}</p>}
+        </section>
+        <section className="chart-card">
+          <div className="chart-head"><h2>{text.fileDeviations}</h2><span>{fileList.length}</span></div>
+          {fileList.length ? (
+            <div className="bar-list">
+              {fileList.map((file) => {
+                const match = (review?.projects || []).find((p) => p.id === file.id);
+                const label = lang === "az" ? (match?.title_az || file.title_az || file.title_en) : (file.title_en || match?.title_en);
+                const dev = Number(file.deviation_pct) || 0;
+                return (
+                  <button type="button" className="bar-row" key={file.id} onClick={() => onOpen?.(file.id)}>
+                    <strong>{label}</strong>
+                    <span className={`bar-track ${codeClass(file.light)}`}><i style={{ width: `${(Math.abs(dev) / maxFileGap) * 100}%` }} /></span>
+                    <span className="bar-end">
+                      <CodeMark light={file.light} text={text} />
+                      <span className={`risk-${file.light}`}>{signed(file.deviation_pct)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : <p className="empty inline-empty">{text.noFiles}</p>}
+        </section>
+      </div>
+      <section className="chart-card analytics-sections">
+        <div className="chart-head"><h2>{text.deskSections}</h2><span>{data.sections.length}</span></div>
+        {data.sections.length ? (
+          <div className="bar-list">
+            {data.sections.map((s) => {
+              const tone = s.deviation < -5 ? "neg" : s.deviation > 5 ? "pos" : "ok";
+              return (
+                <div className="bar-row" key={s.name_en}>
+                  <strong>{lang === "az" ? s.name_az : s.name_en}</strong>
+                  <span className={`bar-track ${tone}`}><i style={{ width: `${(Math.abs(s.deviation) / maxSection) * 100}%` }} /></span>
+                  <span className={`bar-val ${tone === "neg" ? "risk-red" : tone === "pos" ? "risk-amber" : "risk-green"}`}>{signed(s.deviation)}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : <p className="empty inline-empty">{text.noSections}</p>}
       </section>
     </div>
   );
@@ -2555,9 +3240,15 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
   const scroller = useRef(null);
   const [bookVersion, setBookVersion] = useState(0);
   const [tour, setTour] = useState(() => localStorage.getItem(WALK_KEY) !== "done");
+  const [coachHidden, setCoachHidden] = useState(() => sessionStorage.getItem("smeta.coach.hidden") === "1");
   const finishTour = () => {
     localStorage.setItem(WALK_KEY, "done");
     setTour(false);
+  };
+  const replayTour = () => {
+    sessionStorage.removeItem("smeta.coach.hidden");
+    setCoachHidden(false);
+    setTour(true);
   };
   useEffect(() => { scroller.current?.scrollTo({ top: 0 }); }, [view, opened]);
 
@@ -2569,7 +3260,7 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           <Brand hint={text.product} />
         </div>
         <nav className="nav">
-          <p className="nav-group">Workspace</p>
+          <p className="nav-group">{text.navGroups.workspace}</p>
           <button type="button" className={view === "dashboard" ? "active" : ""} onClick={() => open("dashboard")}>
             <LayoutDashboard size={16} /> {text.nav.dashboard}
           </button>
@@ -2577,25 +3268,8 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             <FolderKanban size={16} /> {text.nav.projects}
             {(review.projects || []).filter((item) => !item.decision).length ? <em className="nav-count">{(review.projects || []).filter((item) => !item.decision).length}</em> : null}
           </button>
-          <button type="button" className={view === "newEstimate" ? "active" : ""} onClick={() => open("newEstimate")}>
-            <Upload size={16} /> {text.nav.newEstimate}
-          </button>
-          <button type="button" className={view === "allEstimates" ? "active" : ""} onClick={() => open("allEstimates")}>
-            <FileSpreadsheet size={16} /> {text.nav.allEstimates}
-          </button>
-
-          <p className="nav-group">Validation modules</p>
-          <button type="button" className={view === "reading" ? "active" : ""} onClick={() => open(opened ? "review" : "projects")}>
-            <ScanText size={16} /> {text.nav.reading}
-          </button>
           <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>
             <Database size={16} /> {text.nav.reference}
-          </button>
-          <button type="button" className={view === "aiMatch" ? "active" : ""} onClick={() => open(opened ? "review" : "projects")}>
-            <Sparkles size={16} /> {text.nav.aiMatch}
-          </button>
-          <button type="button" className={view === "risk" ? "active" : ""} onClick={() => open(opened ? "review" : "projects")}>
-            <ShieldCheck size={16} /> {text.nav.risk}
           </button>
 
           {opened ? (
@@ -2613,16 +3287,20 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             </div>
           ) : null}
 
-          <p className="nav-group">Management</p>
+          <p className="nav-group">{text.navGroups.management}</p>
           <button type="button" className={view === "analytics" ? "active" : ""} onClick={() => open("analytics")}>
-            <LayoutDashboard size={16} /> {text.nav.analytics}
+            <BarChart3 size={16} /> {text.nav.analytics}
           </button>
-          <button type="button" className={view === "audit" ? "active" : ""} onClick={() => open("audit")}>
-            <FileText size={16} /> {text.nav.audit}
-          </button>
-          <button type="button" className={view === "users" ? "active" : ""} onClick={() => open("users")}>
-            <UserCheck size={16} /> {text.nav.users}
-          </button>
+          {user.role === "admin" ? (
+            <button type="button" className={view === "audit" ? "active" : ""} onClick={() => open("audit")}>
+              <FileText size={16} /> {text.nav.audit}
+            </button>
+          ) : null}
+          {user.role === "admin" ? (
+            <button type="button" className={view === "users" ? "active" : ""} onClick={() => open("users")}>
+              <UserCheck size={16} /> {text.nav.users}
+            </button>
+          ) : null}
           <button type="button" className={view === "settings" ? "active" : ""} onClick={() => open("settings")}>
             <Settings size={16} /> {text.nav.settings}
           </button>
@@ -2654,14 +3332,30 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
             {opened ? <button type="button" className={view === "review" ? "active" : ""} onClick={() => openFile(opened, "review")}>{text.nav.review}</button> : null}
             {opened ? <button type="button" className={view === "compare" ? "active" : ""} onClick={() => openFile(opened, "compare")}>{text.nav.compare}</button> : null}
             <button type="button" className={view === "database" ? "active" : ""} onClick={() => open("database")}>{text.nav.database}</button>
+            <button type="button" className={view === "analytics" ? "active" : ""} onClick={() => open("analytics")}>{text.nav.analytics}</button>
+            {user.role === "admin" ? <button type="button" className={view === "audit" ? "active" : ""} onClick={() => open("audit")}>{text.nav.audit}</button> : null}
+            {user.role === "admin" ? <button type="button" className={view === "users" ? "active" : ""} onClick={() => open("users")}>{text.nav.users}</button> : null}
             <button type="button" className={view === "guide" ? "active" : ""} onClick={() => open("guide")}>{text.nav.guide}</button>
             <button type="button" className={view === "settings" ? "active" : ""} onClick={() => open("settings")}>{text.nav.settings}</button>
           </nav>
-          <button type="button" className="help-btn" onClick={() => setTour(true)}><CircleHelp size={16} /> {text.help}</button>
+          <button type="button" className="help-btn" onClick={replayTour}><CircleHelp size={16} /> {text.quickTour}</button>
         </header>
         <div className="page-scroll" ref={scroller}>
-          <Coach lang={lang} review={review} view={view} opened={opened} onGo={open} onOpen={(projectId) => openFile(projectId, "review")} />
-          {tour ? <Tour lang={lang} onClose={finishTour} /> : null}
+          {(view === "dashboard" || view === "projects") && !coachHidden ? (
+            <Coach
+              lang={lang}
+              review={review}
+              view={view}
+              opened={opened}
+              onGo={open}
+              onOpen={(projectId) => openFile(projectId, "review")}
+              onDismiss={() => {
+                sessionStorage.setItem("smeta.coach.hidden", "1");
+                setCoachHidden(true);
+              }}
+            />
+          ) : null}
+          {tour ? <Tour lang={lang} onClose={finishTour} onGuide={() => open("guide")} /> : null}
           {view === "dashboard" ? (
             <Desk
               lang={lang}
@@ -2670,12 +3364,10 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
               onGo={open}
             />
           ) : null}
-          {view === "projects" || view === "newEstimate" || view === "allEstimates" ? (
+          {view === "projects" ? (
             <Tenders
-              key={view}
               lang={lang}
               review={review}
-              focusUpload={view === "newEstimate"}
               onOpen={(projectId, next) => openFile(projectId, next)}
               onUpload={async (body) => {
                 const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -2703,11 +3395,21 @@ const Shell = ({ user, setUser, onLogout, lang, setLang, review, setReview }) =>
           ) : null}
           {opened && review.id === opened && view === "review" ? <Review key={review.id} lang={lang} review={review} setReview={setReview} /> : null}
           {opened && review.id === opened && view === "compare" ? <ComparePage key={review.id} lang={lang} review={review} /> : null}
-          {view === "database" ? <DatabasePage key={`db-${readPrefs().index}-${readPrefs().workType}-${bookVersion}`} lang={lang} onChange={() => { setBookVersion((v) => v + 1); setReview(snapshot()); }} /> : null}
-          {view === "analytics" ? <AnalyticsPage lang={lang} /> : null}
+          {view === "database" ? (
+            <DatabasePage
+              key={`db-${readPrefs().index}-${readPrefs().workType}-${bookVersion}`}
+              lang={lang}
+              onChange={async () => {
+                setBookVersion((v) => v + 1);
+                const next = await snapshot();
+                if (next && typeof next === "object") setReview(next);
+              }}
+            />
+          ) : null}
+          {view === "analytics" ? <AnalyticsPage lang={lang} review={review} onOpen={(projectId) => openFile(projectId, "review")} /> : null}
           {view === "audit" ? <AuditPage lang={lang} user={user} /> : null}
           {view === "users" ? <UsersPage lang={lang} user={user} /> : null}
-          {view === "guide" ? <GuidePage lang={lang} onGo={open} /> : null}
+          {view === "guide" ? <GuidePage lang={lang} onGo={open} onTour={replayTour} /> : null}
           {view === "settings" ? <SettingsPage key="settings" lang={lang} setLang={setLang} user={user} setUser={setUser} setReview={setReview} onLogout={onLogout} /> : null}
         </div>
       </div>
@@ -2754,9 +3456,10 @@ const App = () => {
     const loadDesk = async () => {
       await initStore();
       if (usingCloudStore()) {
-        const data = await snapshot();
-        data._rows = await extractedRows();
-        return data;
+        // The desk paints from the portfolio snapshot. Line rows for the
+        // charts load in the background so opening the app does not wait
+        // on every file.
+        return snapshot();
       }
       await dedupeProjects();
       const samplesReady = localStorage.getItem("smeta.files.v8") === "1";
@@ -2821,6 +3524,7 @@ const App = () => {
       <Auth
         mode={mode}
         lang={lang}
+        setLang={setLang}
         onMode={setMode}
         onEnter={(session) => {
           setReview(null);
@@ -2834,7 +3538,7 @@ const App = () => {
     );
   }
   if (user.must_reset) {
-    return <FirstReset lang={lang} onDone={(next) => setUser(next)} onLogout={leave} />;
+    return <FirstReset lang={lang} setLang={setLang} onDone={(next) => setUser(next)} onLogout={leave} />;
   }
   if (booting || !review) return <Loader lang={lang} />;
   return (

@@ -41,5 +41,7 @@ export const dedupeProjects = (...args) => (useCloud() ? remote.dedupeProjects(.
 export const addLine = (...args) => (useCloud() ? remote.addLine(...args) : local.addLine(...args));
 export const removeLine = (...args) => (useCloud() ? remote.removeLine(...args) : local.removeLine(...args));
 export const usingCloudStore = useCloud;
+export const runAiMatch = (...args) => (useCloud() ? remote.runAiMatch(...args) : null);
+export const listReferencePrices = () => (useCloud() ? remote.listReferencePrices() : null);
 export const downloadTemplate = (...args) => remote.downloadTemplate(...args);
 export const downloadReport = (...args) => remote.downloadReport(...args);

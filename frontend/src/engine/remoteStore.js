@@ -75,10 +75,21 @@ export const removeProject = async (projectId) => {
 export const clearUploads = async () => snapshot();
 export const resetSample = async () => snapshot();
 
+const mapPool = async (items, limit, worker) => {
+  const queue = [...items];
+  const runners = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    while (queue.length) {
+      const item = queue.shift();
+      await worker(item);
+    }
+  });
+  await Promise.all(runners);
+};
+
 export const extractedRows = async () => {
   const list = await api.get("/api/estimates");
   const rows = [];
-  for (const item of list.estimates || []) {
+  await mapPool(list.estimates || [], 3, async (item) => {
     const snap = await api.get(`/api/estimates/${item.id}`);
     for (const line of snap.lines || []) {
       rows.push({
@@ -89,7 +100,7 @@ export const extractedRows = async () => {
         file_kind: item.kind,
       });
     }
-  }
+  });
   return rows;
 };
 
@@ -173,10 +184,25 @@ export const rereadProject = async (projectId, override) =>
     sheet: override.sheet,
   });
 
+let _normCache = null;
+let _normCacheAt = 0;
+
+export const listReferencePrices = async () => {
+  const result = await api.get("/api/reference-prices");
+  _normCache = result.prices || [];
+  _normCacheAt = Date.now();
+  return result;
+};
+
 export const searchNorms = async (query, limit = 8) => {
-  const result = await api.get(`/api/reference-prices`);
+  const now = Date.now();
+  if (!_normCache || now - _normCacheAt > 30000) {
+    const result = await api.get(`/api/reference-prices`);
+    _normCache = result.prices || [];
+    _normCacheAt = now;
+  }
   const q = String(query || "").trim().toLowerCase();
-  const all = result.prices || [];
+  const all = _normCache;
   if (!q) return all.slice(0, limit);
   const words = q.split(/\s+/).filter(Boolean);
   return all
@@ -190,6 +216,8 @@ export const searchNorms = async (query, limit = 8) => {
     .slice(0, limit)
     .map((item) => item.norm);
 };
+
+export const runAiMatch = async (projectId) => api.post(`/api/estimates/${projectId}/match`, {});
 
 export const hasFile = () => false;
 export const dedupeProjects = async () => snapshot();
