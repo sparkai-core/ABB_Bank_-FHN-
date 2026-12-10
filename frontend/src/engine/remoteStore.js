@@ -148,12 +148,65 @@ export const extractedRows = async () => {
   return slowExtractedRows();
 };
 
+const slowCompareBoard = async () => {
+  const list = await api.get("/api/estimates");
+  const files = [];
+  await mapPool(list.estimates || [], 3, async (item) => {
+    const snap = await api.get(`/api/estimates/${item.id}`);
+    files.push({
+      id: item.id,
+      title_en: item.title_en,
+      title_az: item.title_az,
+      kind: item.kind,
+      score: snap.score,
+      lines: snap.lines,
+    });
+  });
+  const grouped = new Map();
+  files.forEach((file) => {
+    (file.lines || []).forEach((line) => {
+      if (!line.code) return;
+      if (!grouped.has(line.code)) {
+        grouped.set(line.code, {
+          code: line.code,
+          name_en: line.name_en,
+          name_az: line.name_az,
+          unit: line.unit,
+          reference_rate: Number(line.reference_rate) || 0,
+          offers: {},
+        });
+      }
+      grouped.get(line.code).offers[file.id] = {
+        rate: line.contractor_rate == null ? null : Number(line.contractor_rate),
+        deviation: line.deviation_pct,
+        flag: line.flag,
+      };
+    });
+  });
+  const rows = [...grouped.values()].map((row) => {
+    const rates = Object.values(row.offers).map((offer) => offer.rate).filter((rate) => rate != null);
+    const lowest = rates.length ? Math.min(...rates) : null;
+    const ref = row.reference_rate;
+    const spread = rates.length > 1 && ref
+      ? Number((((Math.max(...rates) - lowest) / ref) * 100).toFixed(1))
+      : null;
+    return { ...row, lowest, spread };
+  }).sort((a, b) => (b.spread || 0) - (a.spread || 0));
+  return { files: files.map(({ lines, ...file }) => file), rows };
+};
+
 export const compareBoard = async (force = false) => {
   const now = Date.now();
   if (!force && _compareCache && now - _compareCacheAt < 30000) {
     return _compareCache;
   }
-  const board = await api.get("/api/estimates/compare");
+  let board;
+  try {
+    board = await api.get("/api/estimates/compare");
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 404) throw err;
+    board = await slowCompareBoard();
+  }
   _compareCache = board;
   _compareCacheAt = Date.now();
   return board;
