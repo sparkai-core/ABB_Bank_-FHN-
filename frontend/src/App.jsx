@@ -3424,7 +3424,14 @@ const UsersPage = ({ lang, user }) => {
   const [created, setCreated] = useState(null);
 
   const load = async () => {
-    try { setUsers((await api.get("/api/users")).users); setError(""); }
+    try {
+      const res = await api.get("/api/users");
+      setUsers(res.users);
+      if (Array.isArray(res.restored) && res.restored.length) {
+        setCreated({ temp_password: res.restored.map((item) => `${item.email}  ${item.temp_password}`).join("   ·   ") });
+      }
+      setError("");
+    }
     catch (err) { setError(err instanceof ApiError ? err.message : text.apiDown); }
     finally { setLoading(false); }
   };

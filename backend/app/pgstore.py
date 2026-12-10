@@ -409,6 +409,114 @@ def ensure_known_profiles() -> int:
     return 0
 
 
+def restore_audited_logins() -> list[dict]:
+    """Recreate an admin-created login when the audit row remains and the auth user does not."""
+    import json
+    import secrets
+
+    created: list[dict] = []
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                select distinct on (entity_id) entity_id, detail
+                from public.audit_logs
+                where action = 'user.create' and coalesce(entity_id, '') <> ''
+                order by entity_id, at desc
+                """
+            )
+            audits = cur.fetchall()
+            cur.execute("select id from public.profiles where role = 'admin' order by created_at limit 1")
+            admin = cur.fetchone()
+            admin_id = admin["id"] if admin else None
+        for row in audits:
+            uid = str(row["entity_id"])
+            try:
+                UUID(uid)
+            except ValueError:
+                continue
+            detail = row["detail"] or {}
+            if isinstance(detail, str):
+                try:
+                    detail = json.loads(detail)
+                except json.JSONDecodeError:
+                    detail = {}
+            if not isinstance(detail, dict):
+                continue
+            email = str(detail.get("email") or "").strip().lower()
+            if "@" not in email:
+                continue
+            role = detail.get("role") if detail.get("role") in ("admin", "analyst", "viewer") else "analyst"
+            name = str(detail.get("name") or email.split("@", 1)[0])[:120]
+            password = "Kapital-" + secrets.token_urlsafe(6)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "select 1 from public.profiles where id = %s::uuid or lower(email) = lower(%s)",
+                    (uid, email),
+                )
+                if cur.fetchone():
+                    continue
+                cur.execute(
+                    "select id from auth.users where id = %s::uuid or lower(email) = lower(%s)",
+                    (uid, email),
+                )
+                if cur.fetchone():
+                    continue
+                cur.execute("SAVEPOINT restore_login")
+                try:
+                    cur.execute(
+                        """
+                        insert into auth.users (
+                          instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                          raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                          confirmation_token, recovery_token, email_change_token_new, email_change
+                        ) values (
+                          '00000000-0000-0000-0000-000000000000', %s::uuid, 'authenticated', 'authenticated',
+                          %s, crypt(%s, gen_salt('bf')), now(),
+                          '{"provider":"email","providers":["email"]}'::jsonb, %s::jsonb, now(), now(),
+                          '', '', '', ''
+                        )
+                        """,
+                        (uid, email, password, Json({"name": name})),
+                    )
+                    cur.execute(
+                        """
+                        insert into auth.identities (
+                          id, user_id, identity_data, provider, provider_id, last_sign_in_at, created_at, updated_at
+                        ) values (
+                          gen_random_uuid(), %s::uuid, %s::jsonb, 'email', %s, now(), now(), now()
+                        )
+                        """,
+                        (uid, Json({"sub": uid, "email": email}), uid),
+                    )
+                    try:
+                        cur.execute("SAVEPOINT restore_profile")
+                        cur.execute(
+                            """
+                            insert into public.profiles (id, email, name, role, status, must_reset, created_by)
+                            values (%s::uuid, %s, %s, %s, 'active', true, %s)
+                            """,
+                            (uid, email, name, role, admin_id),
+                        )
+                        cur.execute("RELEASE SAVEPOINT restore_profile")
+                    except Exception:
+                        cur.execute("ROLLBACK TO SAVEPOINT restore_profile")
+                        cur.execute(
+                            """
+                            insert into public.profiles (id, email, name, role, status, must_reset)
+                            values (%s::uuid, %s, %s, %s, 'active', true)
+                            """,
+                            (uid, email, name, role),
+                        )
+                    cur.execute("RELEASE SAVEPOINT restore_login")
+                except Exception:
+                    cur.execute("ROLLBACK TO SAVEPOINT restore_login")
+                    continue
+            created.append({"email": email, "name": name, "role": role, "temp_password": password})
+        conn.commit()
+    return created
+
+
 def create_auth_user(email: str, password: str, metadata: dict | None = None) -> dict:
     meta = metadata or {}
     with connect() as conn:

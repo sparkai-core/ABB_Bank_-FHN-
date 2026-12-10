@@ -62,20 +62,26 @@ async def complete_reset(user: CurrentUser = Depends(current_user)):
 
 
 @router.get("")
-async def list_users(_: CurrentUser = Depends(require_admin)):
+async def list_users(admin: CurrentUser = Depends(require_admin)):
+    restored: list[dict] = []
     if supa._direct():
         import asyncio
+        import logging
         from app import pgstore
+        log = logging.getLogger("uvicorn.error")
         try:
-            restored = await asyncio.to_thread(pgstore.ensure_known_profiles)
-            if restored:
-                import logging
-                logging.getLogger("uvicorn.error").info("restored %s missing profiles", restored)
+            await asyncio.to_thread(pgstore.ensure_known_profiles)
         except Exception:
-            import logging
-            logging.getLogger("uvicorn.error").exception("could not restore missing profiles")
+            log.exception("could not restore missing profiles")
+        try:
+            restored = await asyncio.to_thread(pgstore.restore_audited_logins)
+        except Exception:
+            log.exception("could not restore audited logins")
+            restored = []
+        for item in restored:
+            await supa.audit(admin.id, admin.email, "user.restore", "profile", "", {"email": item["email"], "role": item["role"]})
     rows = await supa.db_select("profiles", {"select": "id,email,name,role,status,must_reset,created_at", "order": "created_at.desc"})
-    return {"users": rows}
+    return {"users": rows, "restored": restored}
 
 
 @router.post("")
